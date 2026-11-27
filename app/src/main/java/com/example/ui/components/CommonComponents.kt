@@ -1,0 +1,662 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.ConnectionStatus
+import com.example.data.FetchingModalState
+import com.example.ui.MainTab
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.LocalNexoraColors
+import com.example.ui.theme.SpaceGroteskFontFamily
+import kotlin.math.cos
+import kotlin.math.sin
+
+@Composable
+fun SplashProtectionScreen() {
+  val colors = LocalNexoraColors.current
+  val infinite = rememberInfiniteTransition(label = "splash_pulse")
+  val glowAlpha by infinite.animateFloat(
+    initialValue = 0.45f,
+    targetValue = 0.95f,
+    animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+    label = "glow",
+  )
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color.Black),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxSize()
+        .padding(horizontal = 24.dp, vertical = 40.dp)
+        .navigationBarsPadding(),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Spacer(Modifier.height(24.dp))
+
+      Box(contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(260.dp)) {
+          drawCircle(
+            brush = Brush.radialGradient(
+              colors = listOf(
+                colors.emerald.copy(alpha = glowAlpha * 0.35f),
+                Color.Transparent,
+              )
+            )
+          )
+        }
+        Image(
+          painter = painterResource(id = R.drawable.img_nexora_logo),
+          contentDescription = "NEXORA TUNNEL Logo",
+          modifier = Modifier
+            .size(210.dp)
+            .clip(RoundedCornerShape(32.dp)),
+          contentScale = ContentScale.Fit,
+        )
+      }
+
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(50),
+          color = colors.emeraldContainer.copy(alpha = 0.85f),
+          border = BorderStroke(1.dp, colors.emerald.copy(alpha = glowAlpha)),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Shield,
+              contentDescription = null,
+              tint = colors.emerald,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(R.string.protection_badge),
+              color = colors.emerald,
+              fontFamily = SpaceGroteskFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 12.sp,
+              letterSpacing = 0.8.sp,
+            )
+          }
+        }
+        Text(
+          text = "End-to-End Multi-Protocol Encryption Ready",
+          color = colors.textMuted,
+          fontSize = 12.sp,
+          fontFamily = JetBrainsMonoFontFamily,
+        )
+        LinearProgressIndicator(
+          modifier = Modifier
+            .width(180.dp)
+            .height(3.dp)
+            .clip(RoundedCornerShape(50)),
+          color = colors.emerald,
+          trackColor = colors.cardBorder,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun TelegramAnnouncementDialog(
+  title: String,
+  body: String,
+  onJoinTelegram: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val colors = LocalNexoraColors.current
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 28.dp),
+      shape = RoundedCornerShape(24.dp),
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      tonalElevation = 8.dp,
+    ) {
+      Column(
+        modifier = Modifier.padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Icon(
+          imageVector = Icons.Filled.Campaign,
+          contentDescription = "Announcement",
+          tint = colors.emerald,
+          modifier = Modifier.size(34.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+          text = title,
+          style = MaterialTheme.typography.titleLarge,
+          color = colors.textPrimary,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+          text = body,
+          style = MaterialTheme.typography.bodyLarge,
+          color = colors.textMuted,
+          textAlign = TextAlign.Center,
+          lineHeight = 22.sp,
+        )
+        Spacer(Modifier.height(22.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Button(
+            onClick = onJoinTelegram,
+            modifier = Modifier
+              .weight(1.35f)
+              .height(48.dp)
+              .testTag("join_telegram_button"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = colors.emerald,
+              contentColor = Color(0xFF041209),
+            ),
+          ) {
+            Text(
+              text = stringResource(R.string.btn_join_telegram),
+              fontWeight = FontWeight.Bold,
+              fontSize = 14.sp,
+            )
+          }
+          Button(
+            onClick = onDismiss,
+            modifier = Modifier
+              .weight(0.95f)
+              .height(48.dp)
+              .testTag("announcement_ok_button"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+              containerColor = colors.cardElevated,
+              contentColor = colors.textPrimary,
+            ),
+          ) {
+            Text(
+              text = stringResource(R.string.btn_ok),
+              fontWeight = FontWeight.Bold,
+              fontSize = 14.sp,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun FetchingConfigsDialog(state: FetchingModalState) {
+  if (!state.visible) return
+  val colors = LocalNexoraColors.current
+  val animatedProgress by animateFloatAsState(
+    targetValue = state.progress,
+    animationSpec = tween(250),
+    label = "fetch_progress",
+  )
+
+  Dialog(
+    onDismissRequest = {},
+    properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false, usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 24.dp),
+      shape = RoundedCornerShape(20.dp),
+      color = Color(0xFF070C08),
+      border = BorderStroke(1.2.dp, colors.emerald),
+      shadowElevation = 20.dp,
+    ) {
+      Column(modifier = Modifier.padding(18.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Terminal,
+            contentDescription = null,
+            tint = colors.emerald,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = "FETCHING CONFIGS",
+            color = colors.emerald,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp,
+            letterSpacing = 1.6.sp,
+          )
+        }
+        Spacer(Modifier.height(16.dp))
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(156.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          state.lines.takeLast(7).forEach { line ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = line.label,
+                color = colors.emerald.copy(alpha = 0.88f),
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+              )
+              Text(
+                text = line.hash,
+                color = colors.emerald.copy(alpha = 0.5f),
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+              )
+            }
+          }
+        }
+        Spacer(Modifier.height(10.dp))
+        LinearProgressIndicator(
+          progress = { animatedProgress },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(5.dp)
+            .clip(RoundedCornerShape(50)),
+          color = colors.emerald,
+          trackColor = Color(0xFF1A281E),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun PowerCoreButton(
+  status: ConnectionStatus,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalNexoraColors.current
+  val isConnected = status == ConnectionStatus.CONNECTED
+  val isConnecting = status == ConnectionStatus.CONNECTING
+
+  val scale by animateFloatAsState(
+    targetValue = if (isConnected) 1.03f else 1f,
+    animationSpec = spring(dampingRatio = 0.6f),
+    label = "core_scale",
+  )
+
+  val infinite = rememberInfiniteTransition(label = "ring_spin")
+  val sweepOffset by infinite.animateFloat(
+    initialValue = 0f,
+    targetValue = 360f,
+    animationSpec = infiniteRepeatable(tween(2600, easing = LinearEasing)),
+    label = "sweep",
+  )
+
+  Box(
+    modifier = modifier
+      .size((210 * scale).dp)
+      .clip(CircleShape)
+      .clickable(onClick = onClick)
+      .testTag("power_connect_button"),
+    contentAlignment = Alignment.Center,
+  ) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+      val center = Offset(size.width / 2f, size.height / 2f)
+      val outerRadius = size.minDimension / 2f - 10.dp.toPx()
+
+      if (isConnected) {
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(colors.emerald.copy(alpha = 0.25f), Color.Transparent),
+            center = center,
+            radius = size.minDimension / 2f,
+          )
+        )
+      }
+
+      // Tick marks around outer gauge ring
+      val tickCount = 60
+      for (i in 0 until tickCount) {
+        val angleRad = Math.toRadians((i * 6.0) - 90.0)
+        val innerR = outerRadius - 8.dp.toPx()
+        val start = Offset(
+          center.x + (innerR * cos(angleRad)).toFloat(),
+          center.y + (innerR * sin(angleRad)).toFloat(),
+        )
+        val end = Offset(
+          center.x + (outerRadius * cos(angleRad)).toFloat(),
+          center.y + (outerRadius * sin(angleRad)).toFloat(),
+        )
+        drawLine(
+          color = if (isConnected) colors.emerald.copy(alpha = 0.45f) else colors.powerRingTrack,
+          start = start,
+          end = end,
+          strokeWidth = 1.4.dp.toPx(),
+        )
+      }
+
+      // Outer ring arc
+      drawCircle(
+        color = if (isConnected) colors.emerald.copy(alpha = 0.35f) else colors.powerRingTrack,
+        radius = outerRadius,
+        style = Stroke(width = 2.dp.toPx()),
+      )
+
+      if (isConnected) {
+        drawCircle(
+          color = colors.emerald,
+          radius = outerRadius,
+          style = Stroke(width = 3.5.dp.toPx()),
+        )
+      } else if (isConnecting) {
+        drawArc(
+          color = colors.emerald,
+          startAngle = sweepOffset,
+          sweepAngle = 120f,
+          useCenter = false,
+          topLeft = Offset(center.x - outerRadius, center.y - outerRadius),
+          size = Size(outerRadius * 2f, outerRadius * 2f),
+          style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
+        )
+      }
+    }
+
+    Box(
+      modifier = Modifier
+        .size(144.dp)
+        .clip(CircleShape)
+        .background(
+          brush = if (isConnected) {
+            Brush.linearGradient(listOf(colors.limeCore, colors.emerald))
+          } else {
+            Brush.linearGradient(listOf(colors.powerButtonIdle, colors.card))
+          }
+        )
+        .border(
+          width = 1.5.dp,
+          color = if (isConnected) colors.emerald else colors.cardBorder,
+          shape = CircleShape,
+        ),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.PowerSettingsNew,
+        contentDescription = if (isConnected) "Disconnect VPN" else "Connect VPN",
+        tint = if (isConnected) Color(0xFF06150A) else colors.textMuted,
+        modifier = Modifier.size(46.dp),
+      )
+    }
+  }
+}
+
+@Composable
+fun LatencySparkline(
+  samples: List<Int>,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalNexoraColors.current
+  Canvas(modifier = modifier) {
+    if (samples.size < 2) {
+      drawLine(
+        color = colors.emerald.copy(alpha = 0.3f),
+        start = Offset(0f, size.height * 0.6f),
+        end = Offset(size.width, size.height * 0.6f),
+        strokeWidth = 2.dp.toPx(),
+      )
+      return@Canvas
+    }
+    val minVal = (samples.minOrNull() ?: 0).toFloat()
+    val maxVal = (samples.maxOrNull() ?: 1).coerceAtLeast(minVal.toInt() + 10).toFloat()
+    val stepX = size.width / (samples.size - 1).coerceAtLeast(1)
+    val path = Path()
+    samples.forEachIndexed { idx, value ->
+      val x = idx * stepX
+      val norm = (value - minVal) / (maxVal - minVal)
+      val y = size.height - (norm * size.height * 0.8f + size.height * 0.1f)
+      if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    drawPath(
+      path = path,
+      color = colors.emerald,
+      style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+    )
+  }
+}
+
+@Composable
+fun CountryFlagBadge(countryCode: String, modifier: Modifier = Modifier) {
+  val emoji = when (countryCode.uppercase()) {
+    "BD" -> "\uD83C\uDDE7\uD83C\uDDE9"
+    "SG" -> "\uD83C\uDDF8\uD83C\uDDEC"
+    "US" -> "\uD83C\uDDFA\uD83C\uDDF8"
+    "PK" -> "\uD83C\uDDF5\uD83C\uDDF0"
+    "IN" -> "\uD83C\uDDEE\uD83C\uDDF3"
+    "DE" -> "\uD83C\uDDE9\uD83C\uDDEA"
+    "UK", "GB" -> "\uD83C\uDDEC\uD83C\uDDE7"
+    else -> "\uD83C\uDF10"
+  }
+  Text(
+    text = emoji,
+    fontSize = 16.sp,
+    modifier = modifier,
+  )
+}
+
+@Composable
+fun ProtocolChip(text: String, kind: Int = 0) {
+  val colors = LocalNexoraColors.current
+  val borderColor = when (kind) {
+    0 -> colors.oliveTag.copy(alpha = 0.7f)
+    1 -> colors.cardBorder
+    else -> colors.tealTag.copy(alpha = 0.65f)
+  }
+  val textColor = when (kind) {
+    0 -> colors.oliveTag
+    1 -> colors.textMuted
+    else -> colors.tealTag
+  }
+  Surface(
+    shape = RoundedCornerShape(50),
+    color = borderColor.copy(alpha = 0.12f),
+    border = BorderStroke(1.dp, borderColor),
+  ) {
+    Text(
+      text = text,
+      color = textColor,
+      fontSize = 10.sp,
+      fontWeight = FontWeight.SemiBold,
+      fontFamily = SpaceGroteskFontFamily,
+      modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+    )
+  }
+}
+
+@Composable
+fun FloatingPillBottomNav(
+  currentTab: MainTab,
+  onSelectTab: (MainTab) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val colors = LocalNexoraColors.current
+  val items = listOf(
+    Triple(MainTab.HOME, stringResource(R.string.nav_home), Pair(Icons.Filled.Shield, Icons.Outlined.Shield)),
+    Triple(MainTab.CONFIGS, stringResource(R.string.nav_configs), Pair(Icons.Filled.Storage, Icons.Outlined.Storage)),
+    Triple(MainTab.LOGS, stringResource(R.string.nav_logs), Pair(Icons.Filled.Terminal, Icons.Outlined.Terminal)),
+    Triple(MainTab.SETTINGS, stringResource(R.string.nav_settings), Pair(Icons.Filled.Tune, Icons.Outlined.Tune)),
+  )
+
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .navigationBarsPadding()
+      .padding(horizontal = 14.dp, vertical = 10.dp),
+  ) {
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(32.dp),
+      color = colors.navPillBg,
+      border = BorderStroke(1.dp, colors.cardBorder),
+      shadowElevation = 10.dp,
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        items.forEach { (tab, label, icons) ->
+          val selected = tab == currentTab
+          val pillBg = if (selected) colors.emerald else Color.Transparent
+          val contentTint = if (selected) Color(0xFF041209) else colors.textMuted
+
+          Row(
+            modifier = Modifier
+              .then(if (selected) Modifier.weight(1.45f) else Modifier.weight(1f))
+              .height(48.dp)
+              .clip(RoundedCornerShape(24.dp))
+              .background(pillBg)
+              .clickable { onSelectTab(tab) }
+              .testTag("nav_${tab.name.lowercase()}"),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = if (selected) icons.first else icons.second,
+              contentDescription = label,
+              tint = contentTint,
+              modifier = Modifier.size(20.dp),
+            )
+            if (selected) {
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = label,
+                color = contentTint,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                fontFamily = SpaceGroteskFontFamily,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fun formatBytesSpeed(bytesPerSec: Long): String {
+  return when {
+    bytesPerSec >= 1_048_576 -> String.format("%.1f MB/s", bytesPerSec / 1_048_576.0)
+    bytesPerSec >= 1024 -> String.format("%.1f KB/s", bytesPerSec / 1024.0)
+    else -> "$bytesPerSec B/s"
+  }
+}
+
+fun formatBytesTotal(bytes: Long): String {
+  return when {
+    bytes >= 1_048_576 -> String.format("%.1f MB", bytes / 1_048_576.0)
+    bytes >= 1024 -> String.format("%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+  }
+}
+
+fun formatDuration(seconds: Long): String {
+  val h = seconds / 3600
+  val m = (seconds % 3600) / 60
+  val s = seconds % 60
+  return String.format("%02d:%02d:%02d", h, m, s)
+}
+
+fun formatExpiryCountdown(expiresAtMillis: Long): Pair<String, Int> {
+  val diff = expiresAtMillis - System.currentTimeMillis()
+  if (diff <= 0L) return "Expired" to 2
+  val hours = diff / (60 * 60 * 1000)
+  val days = hours / 24
+  val remHours = hours % 24
+  val label = if (days > 0) "${days}d ${remHours}h left" else "${hours.coerceAtLeast(1)}h left"
+  val severity = if (hours < 24) 1 else 0
+  return label to severity
+}

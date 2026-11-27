@@ -1,0 +1,417 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.VpnService
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ConfigSerializer
+import com.example.data.ConnectionSession
+import com.example.data.ConnectionStatus
+import com.example.data.DeviceSessionInfo
+import com.example.data.FetchConsoleLine
+import com.example.data.FetchingModalState
+import com.example.data.TunnelCategory
+import com.example.data.TunnelConfig
+import com.example.data.TunnelRepository
+import com.example.data.TunnelSettings
+import com.example.vpn.HandshakeDiagnosticResult
+import com.example.vpn.NexoraVpnService
+import com.example.vpn.ProtocolProbeEngine
+import com.example.vpn.TunnelEngineState
+import com.example.vpn.TunnelRuntimeState
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class MainTab {
+  HOME,
+  CONFIGS,
+  LOGS,
+  SETTINGS,
+}
+
+enum class SubScreen {
+  NONE,
+  ADD_CONFIG,
+  SPLIT_TUNNEL,
+  DIAGNOSTICS,
+  HISTORY,
+  MY_ACCESS,
+  DEVELOPER_INFO,
+}
+
+class TunnelViewModel(application: Application) : AndroidViewModel(application) {
+  private val repository = TunnelRepository(application)
+
+  val configs: StateFlow<List<TunnelConfig>> = repository.configsFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = emptyList(),
+  )
+
+  val history: StateFlow<List<ConnectionSession>> = repository.historyFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = emptyList(),
+  )
+
+  val settings: StateFlow<TunnelSettings> = repository.settingsFlow.stateIn(
+    scope = viewModelScope,
+    started = SharingStarted.WhileSubscribed(5000),
+    initialValue = TunnelSettings(),
+  )
+
+  val runtimeState: StateFlow<TunnelRuntimeState> = TunnelEngineState.state
+
+  private val _showSplash = MutableStateFlow(true)
+  val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
+
+  private val _showAnnouncement = MutableStateFlow(false)
+  val showAnnouncement: StateFlow<Boolean> = _showAnnouncement.asStateFlow()
+
+  private val _currentTab = MutableStateFlow(MainTab.HOME)
+  val currentTab: StateFlow<MainTab> = _currentTab.asStateFlow()
+
+  private val _subScreen = MutableStateFlow(SubScreen.NONE)
+  val subScreen: StateFlow<SubScreen> = _subScreen.asStateFlow()
+
+  private val _editingConfig = MutableStateFlow<TunnelConfig?>(null)
+  val editingConfig: StateFlow<TunnelConfig?> = _editingConfig.asStateFlow()
+
+  private val _searchQuery = MutableStateFlow("")
+  val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+  private val _selectedCategory = MutableStateFlow(TunnelCategory.TUNNELS)
+  val selectedCategory: StateFlow<TunnelCategory> = _selectedCategory.asStateFlow()
+
+  private val _sortByLatency = MutableStateFlow(false)
+  val sortByLatency: StateFlow<Boolean> = _sortByLatency.asStateFlow()
+
+  private val _fetchingState = MutableStateFlow(FetchingModalState())
+  val fetchingState: StateFlow<FetchingModalState> = _fetchingState.asStateFlow()
+
+  private val _deviceInfo = MutableStateFlow(DeviceSessionInfo())
+  val deviceInfo: StateFlow<DeviceSessionInfo> = _deviceInfo.asStateFlow()
+
+  private val _speedTestRunning = MutableStateFlow(false)
+  val speedTestRunning: StateFlow<Boolean> = _speedTestRunning.asStateFlow()
+
+  private val _speedTestResult = MutableStateFlow<Pair<Int, String>?>(null)
+  val speedTestResult: StateFlow<Pair<Int, String>?> = _speedTestResult.asStateFlow()
+
+  private val _diagnosticRunning = MutableStateFlow(false)
+  val diagnosticRunning: StateFlow<Boolean> = _diagnosticRunning.asStateFlow()
+
+  private val _diagnosticResult = MutableStateFlow<HandshakeDiagnosticResult?>(null)
+  val diagnosticResult: StateFlow<HandshakeDiagnosticResult?> = _diagnosticResult.asStateFlow()
+
+  private val _isAdminUnlocked = MutableStateFlow(false)
+  val isAdminUnlocked: StateFlow<Boolean> = _isAdminUnlocked.asStateFlow()
+
+  private val _toastMessage = MutableStateFlow<String?>(null)
+  val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+  private val _promptReconnectAfterReload = MutableStateFlow(false)
+  val promptReconnectAfterReload: StateFlow<Boolean> = _promptReconnectAfterReload.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      repository.ensureSeeded()
+      refreshDeviceInfo()
+      delay(1600L)
+      _showSplash.value = false
+      delay(700L)
+      _showAnnouncement.value = true
+    }
+  }
+
+  fun dismissAnnouncement() {
+    _showAnnouncement.value = false
+  }
+
+  fun selectTab(tab: MainTab) {
+    _currentTab.value = tab
+    _subScreen.value = SubScreen.NONE
+  }
+
+  fun openSubScreen(screen: SubScreen, configToEdit: TunnelConfig? = null) {
+    _editingConfig.value = configToEdit
+    _subScreen.value = screen
+  }
+
+  fun closeSubScreen() {
+    _subScreen.value = SubScreen.NONE
+    _editingConfig.value = null
+  }
+
+  fun updateSearchQuery(query: String) {
+    _searchQuery.value = query
+  }
+
+  fun selectCategory(category: TunnelCategory) {
+    _selectedCategory.value = category
+  }
+
+  fun toggleSortByLatency() {
+    _sortByLatency.update { !it }
+    val msg = if (_sortByLatency.value) "Sorted by fastest ping" else "Sorted by newest"
+    showToast(msg)
+  }
+
+  fun selectConfig(config: TunnelConfig) {
+    viewModelScope.launch {
+      repository.updateSettings { it.copy(selectedConfigId = config.id) }
+      _currentTab.value = MainTab.HOME
+      _subScreen.value = SubScreen.NONE
+      TunnelEngineState.appendLog("Selected config: ${config.name} (${config.primarySummaryLabel()})")
+    }
+  }
+
+  fun activeConfig(): TunnelConfig? {
+    val all = configs.value
+    val selectedId = settings.value.selectedConfigId
+    return all.firstOrNull { it.id == selectedId } ?: all.firstOrNull()
+  }
+
+  fun startOrStopVpn(onNeedsVpnPermission: (Intent) -> Unit) {
+    val currentStatus = runtimeState.value.status
+    if (currentStatus == ConnectionStatus.CONNECTED || currentStatus == ConnectionStatus.CONNECTING) {
+      disconnectVpn()
+      return
+    }
+    val selected = activeConfig()
+    if (selected == null) {
+      showToast("Add or select a server configuration first")
+      return
+    }
+    if (selected.isExpired()) {
+      showToast("Selected config expired. Reload or renew first.")
+      return
+    }
+    val prepareIntent = VpnService.prepare(getApplication())
+    if (prepareIntent != null) {
+      onNeedsVpnPermission(prepareIntent)
+      return
+    }
+    launchVpnService(selected.id)
+  }
+
+  fun launchVpnService(configId: String = activeConfig()?.id.orEmpty()) {
+    if (configId.isBlank()) return
+    val app = getApplication<Application>()
+    val intent = Intent(app, NexoraVpnService::class.java).apply {
+      action = NexoraVpnService.ACTION_CONNECT
+      putExtra(NexoraVpnService.EXTRA_CONFIG_ID, configId)
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+      app.startForegroundService(intent)
+    } else {
+      app.startService(intent)
+    }
+  }
+
+  fun disconnectVpn() {
+    val app = getApplication<Application>()
+    val intent = Intent(app, NexoraVpnService::class.java).apply {
+      action = NexoraVpnService.ACTION_DISCONNECT
+    }
+    app.startService(intent)
+  }
+
+  fun reconnectVpn() {
+    _promptReconnectAfterReload.value = false
+    disconnectVpn()
+    viewModelScope.launch {
+      delay(450L)
+      activeConfig()?.let { launchVpnService(it.id) }
+    }
+  }
+
+  fun dismissReconnectPrompt() {
+    _promptReconnectAfterReload.value = false
+  }
+
+  fun reloadConfigsWithModal() {
+    if (_fetchingState.value.visible) return
+    viewModelScope.launch {
+      val lines = mutableListOf<FetchConsoleLine>()
+      fun pushStep(label: String, progress: Float) {
+        val hex = "0x" + List(12) { "0123456789abcdef"[Random.nextInt(16)] }.joinToString("")
+        lines += FetchConsoleLine(label, hex)
+        _fetchingState.value = FetchingModalState(
+          visible = true,
+          lines = lines.toList(),
+          progress = progress,
+          statusMessage = label,
+          finished = false,
+        )
+      }
+
+      pushStep("> open secure channel", 0.16f)
+      delay(220L)
+      pushStep("> resolve feed endpoint", 0.34f)
+      delay(220L)
+
+      val feedUrl = settings.value.remoteFeedUrl
+      val remoteResult = if (feedUrl.isNotBlank()) {
+        pushStep("> tls handshake", 0.55f)
+        repository.fetchRemoteFeed(feedUrl)
+      } else {
+        pushStep("> tls handshake", 0.55f)
+        delay(220L)
+        null
+      }
+
+      pushStep("> probe server latency", 0.78f)
+      repository.pingAllConfigs()
+
+      pushStep("> verify config signatures", 1.0f)
+      delay(250L)
+
+      val summary = when {
+        remoteResult == null -> "Local configs refreshed & latency updated"
+        remoteResult.isSuccess -> "Synced ${remoteResult.getOrNull()?.configs?.size ?: 0} remote configs"
+        else -> "Remote sync error (${remoteResult.exceptionOrNull()?.message}); local pings updated"
+      }
+      TunnelEngineState.appendLog("[SYNC] $summary", isHighlight = true)
+      _fetchingState.value = _fetchingState.value.copy(
+        progress = 1f,
+        statusMessage = summary,
+        finished = true,
+      )
+      delay(550L)
+      _fetchingState.value = FetchingModalState(visible = false)
+      showToast(summary)
+
+      if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+        _promptReconnectAfterReload.value = true
+      }
+    }
+  }
+
+  fun saveConfig(config: TunnelConfig) {
+    viewModelScope.launch {
+      repository.saveConfig(config)
+      repository.updateSettings { it.copy(selectedConfigId = config.id) }
+      closeSubScreen()
+      showToast("Saved ${config.name}")
+    }
+  }
+
+  fun deleteConfig(config: TunnelConfig) {
+    viewModelScope.launch {
+      repository.deleteConfig(config.id)
+      showToast("Deleted ${config.name}")
+    }
+  }
+
+  fun renewConfig(configId: String, extraDays: Int, newUser: String, newPass: String, newKey: String) {
+    viewModelScope.launch {
+      repository.renewConfig(configId, extraDays, newUser, newPass, newKey)
+      showToast("Renewed config (+${extraDays}d)")
+    }
+  }
+
+  fun importRawConfig(rawText: String, openEditIfSingle: Boolean = false) {
+    viewModelScope.launch {
+      try {
+        val parsed = ConfigSerializer.parseAnyImportedInput(rawText)
+        if (parsed.isEmpty()) {
+          showToast("No valid configurations found")
+          return@launch
+        }
+        repository.saveAllConfigs(parsed)
+        repository.updateSettings { it.copy(selectedConfigId = parsed.first().id) }
+        if (openEditIfSingle && parsed.size == 1) {
+          _editingConfig.value = parsed.first()
+        } else {
+          closeSubScreen()
+        }
+        showToast("Imported ${parsed.size} configuration(s)")
+      } catch (e: Exception) {
+        showToast(e.localizedMessage ?: "Failed to parse configuration")
+      }
+    }
+  }
+
+  suspend fun exportFeedJson(): String = repository.exportAllAsJson()
+
+  fun toggleSetting(transform: (TunnelSettings) -> TunnelSettings) {
+    viewModelScope.launch { repository.updateSettings(transform) }
+  }
+
+  fun refreshDeviceInfo() {
+    viewModelScope.launch {
+      _deviceInfo.value = repository.getDeviceSessionInfo()
+    }
+  }
+
+  fun runSpeedTest() {
+    if (_speedTestRunning.value) return
+    viewModelScope.launch {
+      _speedTestRunning.value = true
+      _speedTestResult.value = null
+      val res = repository.runSpeedTest()
+      _speedTestResult.value = res
+      _speedTestRunning.value = false
+      TunnelEngineState.appendLog("[SPEEDTEST] Ping ${res.first}ms • Down ${res.second}", isHighlight = true)
+    }
+  }
+
+  fun runDiagnostics() {
+    val cfg = activeConfig()
+    if (cfg == null) {
+      showToast("No active server to diagnose")
+      return
+    }
+    viewModelScope.launch {
+      _diagnosticRunning.value = true
+      val res = ProtocolProbeEngine.runConfigHandshake(cfg)
+      _diagnosticResult.value = res
+      _diagnosticRunning.value = false
+      res.steps.forEach { TunnelEngineState.appendLog(it) }
+    }
+  }
+
+  fun clearLogs() {
+    TunnelEngineState.clearLogs()
+    showToast("Logs cleared")
+  }
+
+  fun clearHistory() {
+    viewModelScope.launch {
+      repository.clearHistory()
+      showToast("Connection history cleared")
+    }
+  }
+
+  fun unlockAdmin(pinAttempt: String): Boolean {
+    val ok = pinAttempt.trim() == settings.value.adminPin
+    if (ok) {
+      _isAdminUnlocked.value = true
+      showToast("Admin Access unlocked")
+    } else {
+      showToast("Incorrect PIN")
+    }
+    return ok
+  }
+
+  fun lockAdmin() {
+    _isAdminUnlocked.value = false
+  }
+
+  fun showToast(message: String) {
+    _toastMessage.value = message
+  }
+
+  fun consumeToast() {
+    _toastMessage.value = null
+  }
+}

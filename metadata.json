@@ -1,0 +1,6 @@
+{
+  "name": "NEXORA TUNNEL",
+  "description": "Multi-protocol VPN tunnel client and SlowDNS, SSH, Payload, SNI config manager.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
