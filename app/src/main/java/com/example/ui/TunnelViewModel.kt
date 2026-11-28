@@ -241,10 +241,14 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       action = NexoraVpnService.ACTION_CONNECT
       putExtra(NexoraVpnService.EXTRA_CONFIG_ID, configId)
     }
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-      app.startForegroundService(intent)
-    } else {
-      app.startService(intent)
+    runCatching {
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+        app.startForegroundService(intent)
+      } else {
+        app.startService(intent)
+      }
+    }.onFailure { err ->
+      showToast(err.localizedMessage ?: "Failed to start VPN service")
     }
   }
 
@@ -253,7 +257,19 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     val intent = Intent(app, NexoraVpnService::class.java).apply {
       action = NexoraVpnService.ACTION_DISCONNECT
     }
-    app.startService(intent)
+    runCatching {
+      app.startService(intent)
+    }.onFailure {
+      TunnelEngineState.update {
+        it.copy(
+          status = ConnectionStatus.DISCONNECTED,
+          elapsedSeconds = 0L,
+          downloadBps = 0L,
+          uploadBps = 0L,
+          latencyMs = null,
+        )
+      }
+    }
   }
 
   fun reconnectVpn() {

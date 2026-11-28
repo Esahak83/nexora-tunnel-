@@ -76,7 +76,7 @@ class TunnelRepository(
         security = "None",
         tunnelOverDns = true,
         slowDnsNameserver = "ns1.nexoratunnel.net",
-        slowDnsPublicKey = "7d3e9f84a21c0b5e4c1a9f2d8e3b7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0",
+        slowDnsPublicKey = "7d3e9f84a21c0b5e4c1a9f2d8e3b7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a",
         dnsResolver = "1.1.1.1",
         expiresAtMillis = now + threeDays,
         lastPingMs = 64,

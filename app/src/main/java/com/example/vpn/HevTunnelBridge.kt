@@ -23,19 +23,29 @@ class HevTunnelBridge(
     val safeMtu = mtu.coerceIn(1200, 1600)
     val yml = buildString {
       appendLine("tunnel:")
+      appendLine("  name: tun0")
       appendLine("  mtu: $safeMtu")
+      appendLine("  ipv4: 10.0.0.2")
       appendLine("socks5:")
       appendLine("  port: $socksPort")
-      appendLine("  address: '127.0.0.1'")
+      appendLine("  address: 127.0.0.1")
       appendLine("  udp: 'udp'")
       appendLine("misc:")
       appendLine("  task-stack-size: 81920")
+      appendLine("  connect-timeout: 10000")
+      appendLine("  read-write-timeout: 60000")
+      appendLine("  log-level: warn")
     }
     val file = File(context.cacheDir, "nexora_hevtunnel.yml")
     file.writeText(yml)
     configFile = file
 
-    TProxyService.TProxyStartService(file.absolutePath, tunPfd.fd)
+    try {
+      TProxyService.TProxyStartService(file.absolutePath, tunPfd.fd)
+    } catch (t: Throwable) {
+      running.set(false)
+      throw t
+    }
   }
 
   /**

@@ -6,12 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.ConnectionSession
@@ -20,6 +22,8 @@ import com.example.data.NexoraDatabase
 import com.example.data.ProtocolEngine
 import com.example.data.SettingsDataStore
 import com.example.data.TunnelConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +36,12 @@ import kotlinx.coroutines.launch
 
 class NexoraVpnService : VpnService() {
 
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val serviceExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+    if (throwable !is CancellationException) {
+      failAndStop(throwable.message ?: "VPN engine error (${throwable.javaClass.simpleName})")
+    }
+  }
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionHandler)
   private var tunnelInterface: ParcelFileDescriptor? = null
   private var hevBridge: HevTunnelBridge? = null
   private var sshEngine: SshTunnelEngine? = null
@@ -50,7 +59,26 @@ class NexoraVpnService : VpnService() {
       }
       ACTION_CONNECT -> {
         val configId = intent.getStringExtra(EXTRA_CONFIG_ID).orEmpty()
-        startForeground(NOTIFICATION_ID, buildNotification("Connecting NEXORA TUNNEL..."))
+        if (configId.isBlank()) {
+          failAndStop("Select a valid configuration first")
+          return START_NOT_STICKY
+        }
+        try {
+          val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+          } else {
+            0
+          }
+          ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification("Connecting NEXORA TUNNEL..."),
+            fgType,
+          )
+        } catch (t: Throwable) {
+          failAndStop("Unable to start VPN foreground service: ${t.message ?: t.javaClass.simpleName}")
+          return START_NOT_STICKY
+        }
         launchTunnel(configId)
         return START_NOT_STICKY
       }
@@ -86,8 +114,8 @@ class NexoraVpnService : VpnService() {
         errorMessage = errorMsg,
       )
     }
-    stopForeground(STOP_FOREGROUND_REMOVE)
-    stopSelf()
+    runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+    runCatching { stopSelf() }
   }
 
   private fun launchTunnel(configId: String) {
@@ -176,8 +204,10 @@ class NexoraVpnService : VpnService() {
             engine.start()
           }
         }
-      } catch (e: Exception) {
-        failAndStop(e.message ?: "Failed to initialize tunnel engine")
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        failAndStop(t.message ?: "Failed to initialize tunnel engine (${t.javaClass.simpleName})")
         return@launch
       }
 
@@ -403,8 +433,8 @@ class NexoraVpnService : VpnService() {
       )
     }
     TunnelEngineState.appendLog(reason)
-    stopForeground(STOP_FOREGROUND_REMOVE)
-    stopSelf()
+    runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+    runCatching { stopSelf() }
   }
 
   private fun acquireWakeLock() {
@@ -425,8 +455,10 @@ class NexoraVpnService : VpnService() {
   }
 
   private fun updateNotification(text: String) {
-    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    nm.notify(NOTIFICATION_ID, buildNotification(text))
+    runCatching {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
   }
 
   private fun buildNotification(contentText: String): Notification {
@@ -455,10 +487,11 @@ class NexoraVpnService : VpnService() {
     )
 
     return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.mipmap.ic_launcher)
+      .setSmallIcon(R.drawable.ic_vpn_notification)
       .setContentTitle(getString(R.string.app_name))
       .setContentText(contentText)
       .setOngoing(true)
+      .setOnlyAlertOnce(true)
       .setContentIntent(openIntent)
       .addAction(0, "Disconnect", stopIntent)
       .build()

@@ -161,7 +161,8 @@ private fun NexoraRootApp(
     contract = ActivityResultContracts.RequestPermission(),
   ) { _ ->
     viewModel.startOrStopVpn { prepareIntent ->
-      vpnPermissionLauncher.launch(prepareIntent)
+      runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+        .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
     }
   }
 
@@ -172,10 +173,18 @@ private fun NexoraRootApp(
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
       PackageManager.PERMISSION_GRANTED
     ) {
-      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      runCatching {
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }.onFailure {
+        viewModel.startOrStopVpn { prepareIntent ->
+          runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+            .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
+        }
+      }
     } else {
       viewModel.startOrStopVpn { prepareIntent ->
-        vpnPermissionLauncher.launch(prepareIntent)
+        runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+          .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
       }
     }
   }

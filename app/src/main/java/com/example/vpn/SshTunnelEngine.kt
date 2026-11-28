@@ -109,9 +109,9 @@ class SshTunnelEngine(
       sess.connect(if (config.tunnelOverDns) 25_000 else 15_000)
       session = sess
       onLog("[SSH] Authenticated (${sess.serverVersion})", false)
-    } catch (e: Exception) {
+    } catch (t: Throwable) {
       close()
-      throw IOException("SSH authentication failed: ${e.message}", e)
+      throw IOException("SSH authentication failed: ${t.message ?: t.javaClass.simpleName}", t)
     }
 
     val socks = LocalSocks5Server(

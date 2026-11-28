@@ -68,9 +68,9 @@ data class TunnelConfig(
       if (ns.isBlank() || !ns.contains(".")) {
         return "Invalid SlowDNS Nameserver (NS)"
       }
-      val key = slowDnsPublicKey.trim()
-      if (key.length < 16 || !key.matches(Regex("^[0-9a-fA-F]+$"))) {
-        return "Invalid SlowDNS Public Key (hex required)"
+      val key = slowDnsPublicKey.trim().replace(" ", "")
+      if (key.length != 64 || !key.matches(Regex("^[0-9a-fA-F]{64}$"))) {
+        return "SlowDNS Public Key must be 64 hex characters"
       }
       val resolverIp = dnsResolver.trim().substringBefore(":")
       if (resolverIp.isBlank()) {
