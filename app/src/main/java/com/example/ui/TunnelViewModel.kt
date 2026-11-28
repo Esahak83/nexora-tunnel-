@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -88,7 +89,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-  private val _selectedCategory = MutableStateFlow(TunnelCategory.TUNNELS)
+  private val _selectedCategory = MutableStateFlow(TunnelCategory.MY_CONFIGS)
   val selectedCategory: StateFlow<TunnelCategory> = _selectedCategory.asStateFlow()
 
   private val _sortByLatency = MutableStateFlow(false)
@@ -124,16 +125,37 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   init {
     viewModelScope.launch {
       repository.ensureSeeded()
-      refreshDeviceInfo()
-      delay(1600L)
+      val initialSettings = repository.settingsFlow.first()
+      delay(300L)
       _showSplash.value = false
-      delay(700L)
-      _showAnnouncement.value = true
+      if (!initialSettings.hideAnnouncement) {
+        delay(180L)
+        _showAnnouncement.value = true
+      }
+    }
+    viewModelScope.launch {
+      refreshDeviceInfo()
+    }
+    viewModelScope.launch {
+      runtimeState.collect { rt ->
+        val err = rt.errorMessage
+        if (!err.isNullOrBlank()) {
+          showToast(err)
+          TunnelEngineState.update { it.copy(errorMessage = null) }
+        }
+      }
     }
   }
 
   fun dismissAnnouncement() {
     _showAnnouncement.value = false
+  }
+
+  fun dismissAnnouncementPermanently() {
+    _showAnnouncement.value = false
+    viewModelScope.launch {
+      repository.updateSettings { it.copy(hideAnnouncement = true) }
+    }
   }
 
   fun selectTab(tab: MainTab) {
@@ -186,13 +208,18 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       disconnectVpn()
       return
     }
-    val selected = activeConfig()
-    if (selected == null) {
-      showToast("Add or select a server configuration first")
+    if (!ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
+      showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
       return
     }
-    if (selected.isExpired()) {
-      showToast("Selected config expired. Reload or renew first.")
+    val selected = activeConfig()
+    if (selected == null) {
+      showToast("Add or select a valid configuration first")
+      return
+    }
+    val validationError = selected.validateForConnect()
+    if (validationError != null) {
+      showToast(validationError)
       return
     }
     val prepareIntent = VpnService.prepare(getApplication())
@@ -205,6 +232,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun launchVpnService(configId: String = activeConfig()?.id.orEmpty()) {
     if (configId.isBlank()) return
+    if (!ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
+      showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
+      return
+    }
     val app = getApplication<Application>()
     val intent = Intent(app, NexoraVpnService::class.java).apply {
       action = NexoraVpnService.ACTION_CONNECT
@@ -255,9 +286,9 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       }
 
       pushStep("> open secure channel", 0.16f)
-      delay(220L)
+      delay(180L)
       pushStep("> resolve feed endpoint", 0.34f)
-      delay(220L)
+      delay(180L)
 
       val feedUrl = settings.value.remoteFeedUrl
       val remoteResult = if (feedUrl.isNotBlank()) {
@@ -265,7 +296,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         repository.fetchRemoteFeed(feedUrl)
       } else {
         pushStep("> tls handshake", 0.55f)
-        delay(220L)
+        delay(180L)
         null
       }
 
@@ -273,7 +304,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       repository.pingAllConfigs()
 
       pushStep("> verify config signatures", 1.0f)
-      delay(250L)
+      delay(200L)
 
       val summary = when {
         remoteResult == null -> "Local configs refreshed & latency updated"
@@ -286,7 +317,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         statusMessage = summary,
         finished = true,
       )
-      delay(550L)
+      delay(450L)
       _fetchingState.value = FetchingModalState(visible = false)
       showToast(summary)
 
@@ -300,6 +331,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       repository.saveConfig(config)
       repository.updateSettings { it.copy(selectedConfigId = config.id) }
+      _selectedCategory.value = TunnelCategory.entries.firstOrNull { it.name == config.category } ?: TunnelCategory.MY_CONFIGS
       closeSubScreen()
       showToast("Saved ${config.name}")
     }
@@ -329,6 +361,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         }
         repository.saveAllConfigs(parsed)
         repository.updateSettings { it.copy(selectedConfigId = parsed.first().id) }
+        _selectedCategory.value = TunnelCategory.MY_CONFIGS
         if (openEditIfSingle && parsed.size == 1) {
           _editingConfig.value = parsed.first()
         } else {

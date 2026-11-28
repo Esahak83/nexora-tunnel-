@@ -5,6 +5,7 @@ import androidx.room.PrimaryKey
 import java.util.UUID
 
 enum class TunnelCategory {
+  MY_CONFIGS,
   TUNNELS,
   VIP,
 }
@@ -22,7 +23,7 @@ data class TunnelConfig(
   val description: String = "",
   val countryCode: String = "BD",
   val countryGroup: String = "BD CONFIGS",
-  val category: String = TunnelCategory.TUNNELS.name,
+  val category: String = TunnelCategory.MY_CONFIGS.name,
   val protocolEngine: String = ProtocolEngine.SSH.name,
   val subProtocol: String = "SSH",
   val host: String = "",
@@ -30,6 +31,9 @@ data class TunnelConfig(
   val uuid: String = "",
   val sshUsername: String = "",
   val sshPassword: String = "",
+  val sshCompression: Boolean = false,
+  val ovpnProfileText: String = "",
+  val ovpnRequiresAuth: Boolean = false,
   val network: String = "TCP",
   val security: String = "None",
   val sni: String = "",
@@ -43,7 +47,7 @@ data class TunnelConfig(
   val tunnelOverDns: Boolean = false,
   val slowDnsNameserver: String = "",
   val slowDnsPublicKey: String = "",
-  val dnsResolver: String = "1.1.1.1",
+  val dnsResolver: String = "1.1.1.1:53",
   val expiresAtMillis: Long = System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000,
   val lastPingMs: Int? = null,
   val isDefault: Boolean = false,
@@ -57,26 +61,84 @@ data class TunnelConfig(
     return (expiresAtMillis - nowMillis).coerceAtLeast(0L)
   }
 
+  fun validateForConnect(): String? {
+    if (isExpired()) return "Selected configuration has expired"
+    if (tunnelOverDns) {
+      val ns = slowDnsNameserver.trim()
+      if (ns.isBlank() || !ns.contains(".")) {
+        return "Invalid SlowDNS Nameserver (NS)"
+      }
+      val key = slowDnsPublicKey.trim()
+      if (key.length < 16 || !key.matches(Regex("^[0-9a-fA-F]+$"))) {
+        return "Invalid SlowDNS Public Key (hex required)"
+      }
+      val resolverIp = dnsResolver.trim().substringBefore(":")
+      if (resolverIp.isBlank()) {
+        return "DNS Resolver is required for SlowDNS"
+      }
+    }
+    return when (protocolEngine) {
+      ProtocolEngine.V2RAY.name -> {
+        when {
+          !tunnelOverDns && host.isBlank() -> "V2Ray Server Address is required"
+          !tunnelOverDns && port !in 1..65535 -> "V2Ray Port must be 1–65535"
+          uuid.trim().length < 8 -> "Valid V2Ray UUID is required"
+          else -> null
+        }
+      }
+      ProtocolEngine.OPENVPN.name -> {
+        val hasProfileRemote = ovpnProfileText.contains("remote ", ignoreCase = true)
+        when {
+          !hasProfileRemote && host.isBlank() -> "Valid .ovpn profile or remote host is required"
+          ovpnRequiresAuth && sshUsername.isBlank() -> "OpenVPN username is required"
+          else -> null
+        }
+      }
+      else -> {
+        when {
+          !tunnelOverDns && host.isBlank() -> "SSH Host / IP is required"
+          !tunnelOverDns && port !in 1..65535 -> "SSH Port must be 1–65535"
+          !tunnelOverDns && sshUsername.isBlank() -> "SSH Username is required"
+          else -> null
+        }
+      }
+    }
+  }
+
+  fun displayEndpoint(): String {
+    val effectiveHost = host.ifBlank { slowDnsNameserver }.ifBlank { "not configured" }
+    return "$effectiveHost:$port"
+  }
+
   fun protocolChips(): List<String> {
     val chips = mutableListOf<String>()
-    if (tunnelOverDns) chips += "SLOWDNS" else chips += subProtocol
-    chips += network
-    when {
-      useProxy && useCustomPayload -> chips += "Proxy+Payload"
-      useCustomPayload -> chips += "Payload"
-      security.equals("TLS", ignoreCase = true) || security.equals("SSL", ignoreCase = true) ->
-        chips += "SSL"
-      sni.isNotBlank() -> chips += "SNI"
+    val baseProto = when (protocolEngine) {
+      ProtocolEngine.V2RAY.name -> subProtocol.ifBlank { "VLESS" }
+      ProtocolEngine.OPENVPN.name -> "OVPN"
+      else -> "SSH"
+    }
+    chips += baseProto
+    chips += if (tunnelOverDns && network.equals("TCP", ignoreCase = true)) "UDP" else network
+    if (tunnelOverDns) {
+      chips += "DNSTT"
+    } else {
+      when {
+        useProxy && useCustomPayload -> chips += "Proxy+HTTP"
+        useCustomPayload -> chips += "Payload"
+        security.equals("TLS", ignoreCase = true) || security.equals("SSL", ignoreCase = true) ->
+          chips += security.uppercase()
+        sni.isNotBlank() -> chips += "SNI"
+      }
     }
     return chips.distinct()
   }
 
   fun primarySummaryLabel(): String {
     return when {
-      tunnelOverDns -> "SLOWDNS"
+      tunnelOverDns -> "DNSTT"
       useCustomPayload -> "HTTP"
-      security.equals("TLS", true) || security.equals("SSL", true) -> "SSL"
-      else -> subProtocol
+      security.equals("TLS", true) || security.equals("SSL", true) -> security.uppercase()
+      else -> subProtocol.ifBlank { protocolEngine }
     }
   }
 }
@@ -100,6 +162,10 @@ data class TunnelSettings(
   val bypassLan: Boolean = true,
   val darkTheme: Boolean = true,
   val wallpaperMode: String = "Off",
+  val wallpaperUri: String = "",
+  val wallpaperDim: Float = 0.35f,
+  val wallpaperBlur: Float = 0f,
+  val wallpaperCardOpacity: Float = 0.55f,
   val mtu: Int = 1500,
   val dnsServers: String = "8.8.8.8, 8.8.4.4, 1.1.1.1",
   val pingTarget: String = "Default",
@@ -112,6 +178,7 @@ data class TunnelSettings(
   val telegramUrl: String = "https://t.me/NexoraZone45",
   val announcementTitle: String = "Announcement",
   val announcementBody: String = "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
+  val hideAnnouncement: Boolean = false,
   val adminPin: String = "2026",
   val selectedConfigId: String = "",
   val autoHideExpired: Boolean = false,

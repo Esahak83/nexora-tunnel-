@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
@@ -42,10 +43,12 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -64,6 +67,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -85,7 +89,7 @@ fun SplashProtectionScreen() {
   val glowAlpha by infinite.animateFloat(
     initialValue = 0.45f,
     targetValue = 0.95f,
-    animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+    animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
     label = "glow",
   )
 
@@ -105,7 +109,7 @@ fun SplashProtectionScreen() {
       Spacer(Modifier.height(24.dp))
 
       Box(contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(260.dp)) {
+        Canvas(modifier = Modifier.size(220.dp)) {
           drawCircle(
             brush = Brush.radialGradient(
               colors = listOf(
@@ -119,15 +123,15 @@ fun SplashProtectionScreen() {
           painter = painterResource(id = R.drawable.img_nexora_logo),
           contentDescription = "NEXORA TUNNEL Logo",
           modifier = Modifier
-            .size(210.dp)
-            .clip(RoundedCornerShape(32.dp)),
+            .size(168.dp)
+            .clip(RoundedCornerShape(28.dp)),
           contentScale = ContentScale.Fit,
         )
       }
 
       Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Surface(
           shape = RoundedCornerShape(50),
@@ -155,15 +159,9 @@ fun SplashProtectionScreen() {
             )
           }
         }
-        Text(
-          text = "End-to-End Multi-Protocol Encryption Ready",
-          color = colors.textMuted,
-          fontSize = 12.sp,
-          fontFamily = JetBrainsMonoFontFamily,
-        )
         LinearProgressIndicator(
           modifier = Modifier
-            .width(180.dp)
+            .width(160.dp)
             .height(3.dp)
             .clip(RoundedCornerShape(50)),
           color = colors.emerald,
@@ -180,6 +178,7 @@ fun TelegramAnnouncementDialog(
   body: String,
   onJoinTelegram: () -> Unit,
   onDismiss: () -> Unit,
+  onDoNotShowAgain: () -> Unit,
 ) {
   val colors = LocalNexoraColors.current
   Dialog(
@@ -195,69 +194,101 @@ fun TelegramAnnouncementDialog(
       border = BorderStroke(1.dp, colors.cardBorder),
       tonalElevation = 8.dp,
     ) {
-      Column(
-        modifier = Modifier.padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-      ) {
-        Icon(
-          imageVector = Icons.Filled.Campaign,
-          contentDescription = "Announcement",
-          tint = colors.emerald,
-          modifier = Modifier.size(34.dp),
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-          text = title,
-          style = MaterialTheme.typography.titleLarge,
-          color = colors.textPrimary,
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-          text = body,
-          style = MaterialTheme.typography.bodyLarge,
-          color = colors.textMuted,
-          textAlign = TextAlign.Center,
-          lineHeight = 22.sp,
-        )
-        Spacer(Modifier.height(22.dp))
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
+      Box(modifier = Modifier.fillMaxWidth()) {
+        IconButton(
+          onClick = onDismiss,
+          modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(8.dp)
+            .testTag("announcement_close_x"),
         ) {
-          Button(
-            onClick = onJoinTelegram,
-            modifier = Modifier
-              .weight(1.35f)
-              .height(48.dp)
-              .testTag("join_telegram_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-              containerColor = colors.emerald,
-              contentColor = Color(0xFF041209),
-            ),
+          Icon(
+            imageVector = Icons.Filled.Close,
+            contentDescription = "Close announcement",
+            tint = colors.textMuted,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 24.dp, end = 24.dp, top = 26.dp, bottom = 14.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Campaign,
+            contentDescription = "Announcement",
+            tint = colors.emerald,
+            modifier = Modifier.size(34.dp),
+          )
+          Spacer(Modifier.height(10.dp))
+          Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = colors.textPrimary,
+          )
+          Spacer(Modifier.height(10.dp))
+          Text(
+            text = body,
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.textMuted,
+            textAlign = TextAlign.Center,
+            lineHeight = 22.sp,
+          )
+          Spacer(Modifier.height(20.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Text(
-              text = stringResource(R.string.btn_join_telegram),
-              fontWeight = FontWeight.Bold,
-              fontSize = 14.sp,
-            )
+            Button(
+              onClick = onJoinTelegram,
+              modifier = Modifier
+                .weight(1.35f)
+                .height(48.dp)
+                .testTag("join_telegram_button"),
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = colors.emerald,
+                contentColor = Color(0xFF041209),
+              ),
+            ) {
+              Text(
+                text = stringResource(R.string.btn_join_telegram),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+              )
+            }
+            Button(
+              onClick = onDismiss,
+              modifier = Modifier
+                .weight(0.95f)
+                .height(48.dp)
+                .testTag("announcement_ok_button"),
+              shape = RoundedCornerShape(14.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = colors.cardElevated,
+                contentColor = colors.textPrimary,
+              ),
+            ) {
+              Text(
+                text = stringResource(R.string.btn_ok),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+              )
+            }
           }
-          Button(
-            onClick = onDismiss,
-            modifier = Modifier
-              .weight(0.95f)
-              .height(48.dp)
-              .testTag("announcement_ok_button"),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-              containerColor = colors.cardElevated,
-              contentColor = colors.textPrimary,
-            ),
+
+          Spacer(Modifier.height(6.dp))
+          TextButton(
+            onClick = onDoNotShowAgain,
+            modifier = Modifier.testTag("announcement_do_not_show_again"),
           ) {
             Text(
-              text = stringResource(R.string.btn_ok),
-              fontWeight = FontWeight.Bold,
-              fontSize = 14.sp,
+              text = "Do not show again",
+              color = colors.textMuted,
+              fontSize = 12.sp,
+              textDecoration = TextDecoration.Underline,
             )
           }
         }
@@ -377,7 +408,7 @@ fun PowerCoreButton(
 
   Box(
     modifier = modifier
-      .size((210 * scale).dp)
+      .size((178 * scale).dp)
       .clip(CircleShape)
       .clickable(onClick = onClick)
       .testTag("power_connect_button"),
@@ -385,7 +416,7 @@ fun PowerCoreButton(
   ) {
     Canvas(modifier = Modifier.fillMaxSize()) {
       val center = Offset(size.width / 2f, size.height / 2f)
-      val outerRadius = size.minDimension / 2f - 10.dp.toPx()
+      val outerRadius = size.minDimension / 2f - 8.dp.toPx()
 
       if (isConnected) {
         drawCircle(
@@ -401,7 +432,7 @@ fun PowerCoreButton(
       val tickCount = 60
       for (i in 0 until tickCount) {
         val angleRad = Math.toRadians((i * 6.0) - 90.0)
-        val innerR = outerRadius - 8.dp.toPx()
+        val innerR = outerRadius - 7.dp.toPx()
         val start = Offset(
           center.x + (innerR * cos(angleRad)).toFloat(),
           center.y + (innerR * sin(angleRad)).toFloat(),
@@ -446,7 +477,7 @@ fun PowerCoreButton(
 
     Box(
       modifier = Modifier
-        .size(144.dp)
+        .size(122.dp)
         .clip(CircleShape)
         .background(
           brush = if (isConnected) {
@@ -466,7 +497,7 @@ fun PowerCoreButton(
         imageVector = Icons.Filled.PowerSettingsNew,
         contentDescription = if (isConnected) "Disconnect VPN" else "Connect VPN",
         tint = if (isConnected) Color(0xFF06150A) else colors.textMuted,
-        modifier = Modifier.size(46.dp),
+        modifier = Modifier.size(40.dp),
       )
     }
   }
@@ -571,8 +602,7 @@ fun FloatingPillBottomNav(
   Box(
     modifier = modifier
       .fillMaxWidth()
-      .navigationBarsPadding()
-      .padding(horizontal = 14.dp, vertical = 10.dp),
+      .padding(horizontal = 14.dp, vertical = 6.dp),
   ) {
     Surface(
       modifier = Modifier.fillMaxWidth(),

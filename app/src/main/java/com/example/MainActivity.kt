@@ -18,8 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
@@ -77,6 +79,7 @@ import com.example.ui.screens.NexoraDrawerContent
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeedTestDialog
 import com.example.ui.screens.SplitTunnelScreen
+import com.example.ui.screens.WallpaperBackdrop
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.NexoraTheme
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -232,14 +235,29 @@ private fun NexoraRootApp(
     configs.firstOrNull { it.id == settings.selectedConfigId } ?: configs.firstOrNull()
   }
 
-  NexoraTheme(darkTheme = settings.darkTheme) {
+  val wallpaperActive = settings.wallpaperMode != "Off"
+
+  NexoraTheme(
+    darkTheme = settings.darkTheme,
+    wallpaperActive = wallpaperActive,
+    cardOpacity = settings.wallpaperCardOpacity,
+  ) {
     val colors = LocalNexoraColors.current
 
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .background(colors.canvas),
+        .background(if (settings.darkTheme) Color(0xFF070B08) else Color(0xFFF2F6F3)),
     ) {
+      if (wallpaperActive) {
+        WallpaperBackdrop(
+          wallpaperMode = settings.wallpaperMode,
+          wallpaperUri = settings.wallpaperUri,
+          dim = settings.wallpaperDim,
+          blur = settings.wallpaperBlur,
+          modifier = Modifier.fillMaxSize(),
+        )
+      }
       ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = subScreen == SubScreen.NONE && !showSplash,
@@ -321,78 +339,83 @@ private fun NexoraRootApp(
             )
           },
         ) { innerPadding ->
-          Box(
+          Column(
             modifier = Modifier
               .fillMaxSize()
               .padding(innerPadding),
           ) {
-            when (currentTab) {
-              MainTab.HOME -> HomeScreen(
-                runtimeState = runtimeState,
-                activeConfig = activeConfig,
-                settings = settings,
-                speedTestRunning = speedTestRunning,
-                onOpenDrawer = { scope.launch { drawerState.open() } },
-                onToggleTheme = {
-                  viewModel.toggleSetting { it.copy(darkTheme = !it.darkTheme) }
-                },
-                onPowerClick = startConnectFlow,
-                onSelectServerClick = { viewModel.selectTab(MainTab.CONFIGS) },
-                onSplitTunnelClick = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
-                onSpeedTestClick = {
-                  showSpeedTestDialog = true
-                  viewModel.runSpeedTest()
-                },
-              )
+            Box(
+              modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            ) {
+              when (currentTab) {
+                MainTab.HOME -> HomeScreen(
+                  runtimeState = runtimeState,
+                  activeConfig = activeConfig,
+                  settings = settings,
+                  speedTestRunning = speedTestRunning,
+                  onOpenDrawer = { scope.launch { drawerState.open() } },
+                  onToggleTheme = {
+                    viewModel.toggleSetting { it.copy(darkTheme = !it.darkTheme) }
+                  },
+                  onPowerClick = startConnectFlow,
+                  onSelectServerClick = { viewModel.selectTab(MainTab.CONFIGS) },
+                  onSplitTunnelClick = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
+                  onSpeedTestClick = {
+                    showSpeedTestDialog = true
+                    viewModel.runSpeedTest()
+                  },
+                )
 
-              MainTab.CONFIGS -> ConfigsScreen(
-                configs = configs,
-                settings = settings,
-                searchQuery = searchQuery,
-                selectedCategory = selectedCategory,
-                sortByLatency = sortByLatency,
-                onSearchQueryChange = viewModel::updateSearchQuery,
-                onSelectCategory = viewModel::selectCategory,
-                onAddConfigClick = { viewModel.openSubScreen(SubScreen.ADD_CONFIG) },
-                onReloadClick = viewModel::reloadConfigsWithModal,
-                onToggleSort = viewModel::toggleSortByLatency,
-                onSelectConfig = viewModel::selectConfig,
-                onEditConfig = { cfg -> viewModel.openSubScreen(SubScreen.ADD_CONFIG, cfg) },
-                onRenewConfig = viewModel::renewConfig,
-                onShareConfig = { cfg ->
-                  val shareLink = ConfigSerializer.exportSingleShareLink(cfg)
-                  clipboard.setText(AnnotatedString(shareLink))
-                  viewModel.showToast("Copied nexora:// link for ${cfg.name}")
-                },
-                onDeleteConfig = viewModel::deleteConfig,
-                onImportFromFileClick = {
-                  openConfigDocumentLauncher.launch(arrayOf("*/*"))
-                },
-                onExportConfigsClick = {
-                  exportConfigDocumentLauncher.launch("nexora_configs_backup.nxt")
-                },
-              )
+                MainTab.CONFIGS -> ConfigsScreen(
+                  configs = configs,
+                  settings = settings,
+                  searchQuery = searchQuery,
+                  selectedCategory = selectedCategory,
+                  sortByLatency = sortByLatency,
+                  onSearchQueryChange = viewModel::updateSearchQuery,
+                  onSelectCategory = viewModel::selectCategory,
+                  onAddConfigClick = { viewModel.openSubScreen(SubScreen.ADD_CONFIG) },
+                  onReloadClick = viewModel::reloadConfigsWithModal,
+                  onToggleSort = viewModel::toggleSortByLatency,
+                  onSelectConfig = viewModel::selectConfig,
+                  onEditConfig = { cfg -> viewModel.openSubScreen(SubScreen.ADD_CONFIG, cfg) },
+                  onRenewConfig = viewModel::renewConfig,
+                  onShareConfig = { cfg ->
+                    val shareLink = ConfigSerializer.exportSingleShareLink(cfg)
+                    clipboard.setText(AnnotatedString(shareLink))
+                    viewModel.showToast("Copied nexora:// link for ${cfg.name}")
+                  },
+                  onDeleteConfig = viewModel::deleteConfig,
+                  onImportFromFileClick = {
+                    openConfigDocumentLauncher.launch(arrayOf("*/*"))
+                  },
+                  onExportConfigsClick = {
+                    exportConfigDocumentLauncher.launch("nexora_configs_backup.nxt")
+                  },
+                )
 
-              MainTab.LOGS -> LogsScreen(
-                deviceInfo = deviceInfo,
-                logs = runtimeState.logs,
-                onRefreshDeviceInfo = viewModel::refreshDeviceInfo,
-                onClearLogs = viewModel::clearLogs,
-                onShowToast = viewModel::showToast,
-              )
+                MainTab.LOGS -> LogsScreen(
+                  deviceInfo = deviceInfo,
+                  logs = runtimeState.logs,
+                  onRefreshDeviceInfo = viewModel::refreshDeviceInfo,
+                  onClearLogs = viewModel::clearLogs,
+                  onShowToast = viewModel::showToast,
+                )
 
-              MainTab.SETTINGS -> SettingsScreen(
-                settings = settings,
-                onUpdateSettings = viewModel::toggleSetting,
-                onOpenSplitTunnel = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
-              )
+                MainTab.SETTINGS -> SettingsScreen(
+                  settings = settings,
+                  onUpdateSettings = viewModel::toggleSetting,
+                  onOpenSplitTunnel = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
+                )
+              }
             }
 
             if (subScreen == SubScreen.NONE) {
               FloatingPillBottomNav(
                 currentTab = currentTab,
                 onSelectTab = viewModel::selectTab,
-                modifier = Modifier.align(Alignment.BottomCenter),
               )
             }
           }
@@ -478,6 +501,7 @@ private fun NexoraRootApp(
             }
           },
           onDismiss = viewModel::dismissAnnouncement,
+          onDoNotShowAgain = viewModel::dismissAnnouncementPermanently,
         )
       }
 

@@ -6,12 +6,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
@@ -54,14 +57,12 @@ import com.example.R
 import com.example.data.ConnectionStatus
 import com.example.data.TunnelConfig
 import com.example.data.TunnelSettings
-import com.example.ui.components.CountryFlagBadge
 import com.example.ui.components.LatencySparkline
 import com.example.ui.components.PowerCoreButton
 import com.example.ui.components.ProtocolChip
 import com.example.ui.components.formatBytesSpeed
 import com.example.ui.components.formatBytesTotal
 import com.example.ui.components.formatDuration
-import com.example.ui.components.formatExpiryCountdown
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -85,404 +86,385 @@ fun HomeScreen(
   val isConnected = runtimeState.status == ConnectionStatus.CONNECTED
   val isConnecting = runtimeState.status == ConnectionStatus.CONNECTING
 
-  Column(
-    modifier = modifier
-      .fillMaxSize()
-      .verticalScroll(rememberScrollState())
-      .padding(horizontal = 16.dp)
-      .padding(top = 8.dp, bottom = 104.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-  ) {
-    // Top Header Bar
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.SpaceBetween,
+  BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val minHeight = maxHeight
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = minHeight)
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = 16.dp)
+        .padding(top = 4.dp, bottom = 4.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      // Top Header Bar
       Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
       ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Surface(
+            modifier = Modifier
+              .size(44.dp)
+              .clip(RoundedCornerShape(13.dp))
+              .clickable(onClick = onOpenDrawer)
+              .testTag("open_drawer_button"),
+            shape = RoundedCornerShape(13.dp),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.cardBorder),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Filled.Menu,
+                contentDescription = "Open Menu",
+                tint = colors.textPrimary,
+              )
+            }
+          }
+
+          Column {
+            Text(
+              text = buildAnnotatedString {
+                withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Bold)) {
+                  append("NEXORA ")
+                }
+                withStyle(SpanStyle(color = colors.emerald, fontWeight = FontWeight.Bold)) {
+                  append("TUNNEL")
+                }
+              },
+              fontFamily = SpaceGroteskFontFamily,
+              fontSize = 18.sp,
+              letterSpacing = 1.sp,
+            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(7.dp)
+                  .clip(CircleShape)
+                  .background(
+                    when {
+                      isConnected -> colors.emerald
+                      isConnecting -> colors.amber
+                      else -> colors.textDim
+                    }
+                  )
+              )
+              Text(
+                text = when {
+                  isConnected -> "${stringResource(R.string.status_secured)} • ${activeConfig?.primarySummaryLabel() ?: "TUNNEL"}"
+                  isConnecting -> "Establishing tunnel..."
+                  else -> stringResource(R.string.status_not_protected)
+                },
+                color = if (isConnected) colors.textPrimary else colors.textMuted,
+                fontSize = 11.sp,
+              )
+            }
+          }
+        }
+
         Surface(
           modifier = Modifier
-            .size(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onOpenDrawer)
-            .testTag("open_drawer_button"),
-          shape = RoundedCornerShape(14.dp),
+            .size(44.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(onClick = onToggleTheme)
+            .testTag("theme_toggle_button"),
+          shape = RoundedCornerShape(13.dp),
           color = colors.card,
           border = BorderStroke(1.dp, colors.cardBorder),
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(
-              imageVector = Icons.Filled.Menu,
-              contentDescription = "Open Menu",
-              tint = colors.textPrimary,
-            )
-          }
-        }
-
-        Column {
-          Text(
-            text = buildAnnotatedString {
-              withStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Bold)) {
-                append("NEXORA ")
-              }
-              withStyle(SpanStyle(color = colors.emerald, fontWeight = FontWeight.Bold)) {
-                append("TUNNEL")
-              }
-            },
-            fontFamily = SpaceGroteskFontFamily,
-            fontSize = 19.sp,
-            letterSpacing = 1.sp,
-          )
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(
-                  when {
-                    isConnected -> colors.emerald
-                    isConnecting -> colors.amber
-                    else -> colors.textDim
-                  }
-                )
-            )
-            Text(
-              text = when {
-                isConnected -> "${stringResource(R.string.status_secured)} • ${activeConfig?.primarySummaryLabel() ?: "TUNNEL"}"
-                isConnecting -> "Establishing tunnel..."
-                else -> stringResource(R.string.status_not_protected)
-              },
-              color = if (isConnected) colors.textPrimary else colors.textMuted,
-              fontSize = 12.sp,
+              imageVector = if (settings.darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
+              contentDescription = "Toggle Theme",
+              tint = if (settings.darkTheme) colors.amber else colors.emerald,
+              modifier = Modifier.size(19.dp),
             )
           }
         }
       }
 
-      Surface(
-        modifier = Modifier
-          .size(48.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .clickable(onClick = onToggleTheme)
-          .testTag("theme_toggle_button"),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.cardBorder),
-      ) {
-        Box(contentAlignment = Alignment.Center) {
-          Icon(
-            imageVector = if (settings.darkTheme) Icons.Filled.LightMode else Icons.Filled.DarkMode,
-            contentDescription = "Toggle Theme",
-            tint = if (settings.darkTheme) colors.amber else colors.emerald,
-            modifier = Modifier.size(20.dp),
-          )
-        }
-      }
-    }
+      // Compact top spacing above PowerCoreButton so bottom cards sit cleanly above bottom bar
+      Spacer(modifier = Modifier.weight(0.5f).heightIn(min = 6.dp))
 
-    Spacer(Modifier.height(22.dp))
+      PowerCoreButton(
+        status = runtimeState.status,
+        onClick = onPowerClick,
+      )
 
-    // Center Power Core
-    PowerCoreButton(
-      status = runtimeState.status,
-      onClick = onPowerClick,
-    )
+      Spacer(Modifier.height(10.dp))
 
-    Spacer(Modifier.height(16.dp))
-
-    Text(
-      text = when {
-        isConnected -> stringResource(R.string.connected)
-        isConnecting -> stringResource(R.string.connecting)
-        else -> stringResource(R.string.tap_to_connect)
-      },
-      color = if (isConnected) colors.emerald else colors.textMuted,
-      fontFamily = SpaceGroteskFontFamily,
-      fontWeight = FontWeight.Bold,
-      fontSize = 12.sp,
-      letterSpacing = 2.6.sp,
-    )
-    Spacer(Modifier.height(4.dp))
-    Text(
-      text = formatDuration(runtimeState.elapsedSeconds),
-      color = if (isConnected) colors.textPrimary else colors.textMuted,
-      fontFamily = JetBrainsMonoFontFamily,
-      fontSize = 26.sp,
-      letterSpacing = 3.sp,
-    )
-    Spacer(Modifier.height(6.dp))
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      CountryFlagBadge(activeConfig?.countryCode ?: "BD")
+      Text(
+        text = when {
+          isConnected -> stringResource(R.string.connected)
+          isConnecting -> stringResource(R.string.connecting)
+          else -> stringResource(R.string.tap_to_connect)
+        },
+        color = if (isConnected) colors.emerald else colors.textMuted,
+        fontFamily = SpaceGroteskFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 11.sp,
+        letterSpacing = 2.4.sp,
+      )
+      Spacer(Modifier.height(2.dp))
+      Text(
+        text = formatDuration(runtimeState.elapsedSeconds),
+        color = if (isConnected) colors.textPrimary else colors.textMuted,
+        fontFamily = JetBrainsMonoFontFamily,
+        fontSize = 23.sp,
+        letterSpacing = 2.5.sp,
+      )
+      Spacer(Modifier.height(2.dp))
       Text(
         text = activeConfig?.name ?: "No server selected",
         color = colors.textMuted,
-        fontSize = 13.sp,
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
       )
-    }
 
-    Spacer(Modifier.height(20.dp))
+      Spacer(modifier = Modifier.weight(0.3f).heightIn(min = 6.dp))
 
-    // ACTIVE TUNNEL Card
-    Surface(
-      modifier = Modifier
-        .fillMaxWidth()
-        .clip(RoundedCornerShape(18.dp))
-        .clickable(onClick = onSelectServerClick)
-        .testTag("active_tunnel_card"),
-      shape = RoundedCornerShape(18.dp),
-      color = colors.card,
-      border = BorderStroke(1.dp, colors.cardBorder),
-    ) {
-      Row(
+      // Bottom stack aligned cleanly right above the bottom nav bar (never behind it)
+      Surface(
         modifier = Modifier
           .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+          .clip(RoundedCornerShape(16.dp))
+          .clickable(onClick = onSelectServerClick)
+          .testTag("active_tunnel_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder),
       ) {
         Row(
-          modifier = Modifier.weight(1f),
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(12.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          CountryFlagBadge(activeConfig?.countryCode ?: "BD")
-          Column(modifier = Modifier.weight(1f)) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+          Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Public,
+              contentDescription = null,
+              tint = colors.textMuted,
+              modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "ACTIVE TUNNEL",
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelMedium,
+                fontSize = 10.sp,
               )
-              if (activeConfig != null) {
-                val (expLabel, severity) = formatExpiryCountdown(activeConfig.expiresAtMillis)
+              Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                  text = "• $expLabel",
-                  color = when (severity) {
-                    2 -> colors.crimson
-                    1 -> colors.amber
-                    else -> colors.emerald
-                  },
-                  fontSize = 11.sp,
-                  fontFamily = JetBrainsMonoFontFamily,
+                  text = activeConfig?.name ?: "Select Config",
+                  color = colors.textPrimary,
+                  fontFamily = SpaceGroteskFontFamily,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 14.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                  imageVector = Icons.Filled.KeyboardArrowDown,
+                  contentDescription = "Change Server",
+                  tint = colors.emerald,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+              Spacer(Modifier.height(4.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                (activeConfig?.protocolChips() ?: listOf("SSH", "UDP", "DNSTT")).take(3).forEachIndexed { idx, chip ->
+                  ProtocolChip(text = chip, kind = idx)
+                }
+              }
+            }
+          }
+
+          Column(horizontalAlignment = Alignment.End) {
+            SignalBars(active = isConnected || (activeConfig?.lastPingMs ?: -1) > 0)
+            Spacer(Modifier.height(3.dp))
+            val shownPing = runtimeState.latencyMs ?: activeConfig?.lastPingMs?.takeIf { it > 0 }
+            Text(
+              text = if (shownPing != null) "$shownPing ms" else "-",
+              color = if (isConnected) colors.emerald else colors.textMuted,
+              fontFamily = JetBrainsMonoFontFamily,
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 11.sp,
+            )
+          }
+        }
+      }
+
+      Spacer(Modifier.height(8.dp))
+
+      // Live Speed & Latency + Session Card
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder),
+      ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(
+              modifier = Modifier.weight(1f),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.ArrowDownward,
+                contentDescription = null,
+                tint = if (isConnected) colors.emerald else colors.textDim,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(Modifier.height(2.dp))
+              Text(
+                text = formatBytesSpeed(runtimeState.downloadBps),
+                color = colors.textPrimary,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+              )
+              Text("Download", color = colors.textMuted, fontSize = 10.sp)
+            }
+
+            VerticalDivider(modifier = Modifier.height(34.dp), color = colors.cardBorder)
+
+            Column(
+              modifier = Modifier.weight(1f),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Icon(
+                imageVector = Icons.Filled.ArrowUpward,
+                contentDescription = null,
+                tint = if (isConnected) colors.emerald else colors.textDim,
+                modifier = Modifier.size(14.dp),
+              )
+              Spacer(Modifier.height(2.dp))
+              Text(
+                text = formatBytesSpeed(runtimeState.uploadBps),
+                color = colors.textPrimary,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+              )
+              Text("Upload", color = colors.textMuted, fontSize = 10.sp)
+            }
+
+            VerticalDivider(modifier = Modifier.height(34.dp), color = colors.cardBorder)
+
+            Column(
+              modifier = Modifier.weight(1f),
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              Text(
+                text = runtimeState.latencyMs?.let { "$it ms" } ?: "-",
+                color = colors.textPrimary,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+              )
+              Text("Latency", color = colors.textMuted, fontSize = 10.sp)
+              if (isConnected) {
+                Spacer(Modifier.height(2.dp))
+                LatencySparkline(
+                  samples = runtimeState.latencyHistory,
+                  modifier = Modifier
+                    .width(50.dp)
+                    .height(10.dp),
                 )
               }
             }
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Text(
-                text = activeConfig?.name ?: "Select Config",
-                color = colors.textPrimary,
-                fontFamily = SpaceGroteskFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-              Icon(
-                imageVector = Icons.Filled.KeyboardArrowDown,
-                contentDescription = "Change Server",
-                tint = colors.emerald,
-                modifier = Modifier.size(20.dp),
-              )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-              (activeConfig?.protocolChips() ?: listOf("SLOWDNS", "UDP")).take(3).forEachIndexed { idx, chip ->
-                ProtocolChip(text = chip, kind = idx)
+          }
+
+          Spacer(Modifier.height(8.dp))
+
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(10.dp),
+            color = colors.cardElevated,
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Filled.Sync,
+                  contentDescription = null,
+                  tint = colors.emerald,
+                  modifier = Modifier.size(13.dp),
+                )
+                Text("Session", color = colors.textMuted, fontSize = 11.sp)
+              }
+              Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                  text = "↓ ${formatBytesTotal(runtimeState.totalBytesIn)}",
+                  color = colors.textPrimary,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontSize = 11.sp,
+                )
+                Text(
+                  text = "↑ ${formatBytesTotal(runtimeState.totalBytesOut)}",
+                  color = colors.textPrimary,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontSize = 11.sp,
+                )
               }
             }
           }
         }
-
-        Column(horizontalAlignment = Alignment.End) {
-          SignalBars(active = isConnected || (activeConfig?.lastPingMs ?: -1) > 0)
-          Spacer(Modifier.height(4.dp))
-          val shownPing = runtimeState.latencyMs ?: activeConfig?.lastPingMs?.takeIf { it > 0 }
-          Text(
-            text = if (shownPing != null && isConnected) "$shownPing ms" else if (shownPing != null) "$shownPing ms" else "-",
-            color = if (isConnected) colors.emerald else colors.textMuted,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-          )
-        }
       }
-    }
 
-    Spacer(Modifier.height(12.dp))
+      Spacer(Modifier.height(8.dp))
 
-    // Live Speed & Latency Card
-    Surface(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(18.dp),
-      color = colors.card,
-      border = BorderStroke(1.dp, colors.cardBorder),
-    ) {
-      Column(modifier = Modifier.padding(14.dp)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.ArrowDownward,
-              contentDescription = null,
-              tint = if (isConnected) colors.emerald else colors.textDim,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-              text = formatBytesSpeed(runtimeState.downloadBps),
-              color = colors.textPrimary,
-              fontFamily = JetBrainsMonoFontFamily,
-              fontWeight = FontWeight.SemiBold,
-              fontSize = 14.sp,
-            )
-            Text("Download", color = colors.textMuted, fontSize = 11.sp)
-          }
-
-          VerticalDivider(
-            modifier = Modifier.height(42.dp),
-            color = colors.cardBorder,
-          )
-
-          Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Icon(
-              imageVector = Icons.Filled.ArrowUpward,
-              contentDescription = null,
-              tint = if (isConnected) colors.emerald else colors.textDim,
-              modifier = Modifier.size(16.dp),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-              text = formatBytesSpeed(runtimeState.uploadBps),
-              color = colors.textPrimary,
-              fontFamily = JetBrainsMonoFontFamily,
-              fontWeight = FontWeight.SemiBold,
-              fontSize = 14.sp,
-            )
-            Text("Upload", color = colors.textMuted, fontSize = 11.sp)
-          }
-
-          VerticalDivider(
-            modifier = Modifier.height(42.dp),
-            color = colors.cardBorder,
-          )
-
-          Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-          ) {
-            Text(
-              text = runtimeState.latencyMs?.let { "$it ms" } ?: "-",
-              color = colors.textPrimary,
-              fontFamily = JetBrainsMonoFontFamily,
-              fontWeight = FontWeight.SemiBold,
-              fontSize = 14.sp,
-            )
-            Text("Latency", color = colors.textMuted, fontSize = 11.sp)
-            if (isConnected) {
-              Spacer(Modifier.height(3.dp))
-              LatencySparkline(
-                samples = runtimeState.latencyHistory,
-                modifier = Modifier
-                  .width(56.dp)
-                  .height(14.dp),
-              )
-            }
-          }
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(12.dp),
-          color = colors.cardElevated,
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Filled.Sync,
-                contentDescription = null,
-                tint = colors.emerald,
-                modifier = Modifier.size(14.dp),
-              )
-              Text("Session", color = colors.textMuted, fontSize = 12.sp)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-              Text(
-                text = "↓ ${formatBytesTotal(runtimeState.totalBytesIn)}",
-                color = colors.textPrimary,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 12.sp,
-              )
-              Text(
-                text = "↑ ${formatBytesTotal(runtimeState.totalBytesOut)}",
-                color = colors.textPrimary,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 12.sp,
-              )
-            }
-          }
-        }
+      // Quick Action Row: Split Tunnel & Speed Test
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        QuickStatusTile(
+          modifier = Modifier.weight(1f),
+          icon = Icons.AutoMirrored.Filled.CallSplit,
+          title = "SPLIT TUNNEL",
+          value = if (settings.splitTunnelEnabled) "${settings.splitTunnelPackages.size} Apps" else "Off",
+          onClick = onSplitTunnelClick,
+          testTag = "home_split_tunnel_card",
+        )
+        QuickStatusTile(
+          modifier = Modifier.weight(1f),
+          icon = Icons.Filled.Speed,
+          title = "SPEED TEST",
+          value = when {
+            speedTestRunning -> "Testing..."
+            isConnected -> "Live"
+            else -> "Idle"
+          },
+          onClick = onSpeedTestClick,
+          testTag = "home_speed_test_card",
+        )
       }
-    }
-
-    Spacer(Modifier.height(12.dp))
-
-    // Quick Action Row: Split Tunnel & Speed Test
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      QuickStatusTile(
-        modifier = Modifier.weight(1f),
-        icon = Icons.AutoMirrored.Filled.CallSplit,
-        title = "SPLIT TUNNEL",
-        value = if (settings.splitTunnelEnabled) "${settings.splitTunnelPackages.size} Apps" else "Off",
-        onClick = onSplitTunnelClick,
-        testTag = "home_split_tunnel_card",
-      )
-      QuickStatusTile(
-        modifier = Modifier.weight(1f),
-        icon = Icons.Filled.Speed,
-        title = "SPEED TEST",
-        value = when {
-          speedTestRunning -> "Testing..."
-          isConnected -> "Live"
-          else -> "Idle"
-        },
-        onClick = onSpeedTestClick,
-        testTag = "home_speed_test_card",
-      )
     }
   }
 }
@@ -499,14 +481,14 @@ private fun QuickStatusTile(
   val colors = LocalNexoraColors.current
   Surface(
     modifier = modifier
-      .clip(RoundedCornerShape(16.dp))
+      .clip(RoundedCornerShape(15.dp))
       .clickable(onClick = onClick)
       .testTag(testTag),
-    shape = RoundedCornerShape(16.dp),
+    shape = RoundedCornerShape(15.dp),
     color = colors.card,
     border = BorderStroke(1.dp, colors.cardBorder),
   ) {
-    Column(modifier = Modifier.padding(14.dp)) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -516,28 +498,28 @@ private fun QuickStatusTile(
           imageVector = icon,
           contentDescription = title,
           tint = colors.textMuted,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
         Icon(
           imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
           contentDescription = null,
           tint = colors.textDim,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
       }
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(4.dp))
       Text(
         text = title,
         color = colors.textMuted,
         style = MaterialTheme.typography.labelMedium,
+        fontSize = 10.sp,
       )
-      Spacer(Modifier.height(2.dp))
       Text(
         text = value,
         color = colors.textPrimary,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
+        fontSize = 13.sp,
       )
     }
   }

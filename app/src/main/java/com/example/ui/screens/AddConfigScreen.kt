@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,15 +27,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,20 +64,26 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.ConfigSerializer
 import com.example.data.ProtocolEngine
 import com.example.data.TunnelCategory
 import com.example.data.TunnelConfig
@@ -72,6 +91,9 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AddConfigScreen(
@@ -86,32 +108,55 @@ fun AddConfigScreen(
 
   val colors = LocalNexoraColors.current
   val clipboard = LocalClipboardManager.current
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
 
   var isManualTab by remember(existingConfig) { mutableStateOf(existingConfig != null) }
   var useOfficialServer by remember(existingConfig) { mutableStateOf(existingConfig?.useOfficialServer ?: false) }
   var selectedEngine by remember(existingConfig) {
     mutableStateOf(
-      ProtocolEngine.entries.firstOrNull { it.name == existingConfig?.protocolEngine } ?: ProtocolEngine.SSH
+      ProtocolEngine.entries.firstOrNull { it.name == existingConfig?.protocolEngine } ?: ProtocolEngine.V2RAY
     )
   }
   var configName by remember(existingConfig) { mutableStateOf(existingConfig?.name ?: "") }
-  var description by remember(existingConfig) { mutableStateOf(existingConfig?.description ?: "") }
-  var countryCode by remember(existingConfig) { mutableStateOf(existingConfig?.countryCode ?: "BD") }
-  var category by remember(existingConfig) {
+  var subProtocol by remember(existingConfig) {
     mutableStateOf(
-      TunnelCategory.entries.firstOrNull { it.name == existingConfig?.category } ?: TunnelCategory.TUNNELS
+      existingConfig?.subProtocol ?: when (selectedEngine) {
+        ProtocolEngine.V2RAY -> "VLESS"
+        ProtocolEngine.SSH -> "SSH"
+        ProtocolEngine.OPENVPN -> "OVPN"
+      }
     )
   }
-  var subProtocol by remember(existingConfig) { mutableStateOf(existingConfig?.subProtocol ?: "SSH") }
   var host by remember(existingConfig) { mutableStateOf(existingConfig?.host ?: "") }
-  var portText by remember(existingConfig) { mutableStateOf((existingConfig?.port ?: 443).toString()) }
+  var portText by remember(existingConfig) {
+    mutableStateOf(
+      (existingConfig?.port ?: when (selectedEngine) {
+        ProtocolEngine.V2RAY -> 443
+        ProtocolEngine.SSH -> 22
+        ProtocolEngine.OPENVPN -> 1194
+      }).toString()
+    )
+  }
   var uuid by remember(existingConfig) { mutableStateOf(existingConfig?.uuid ?: "") }
   var sshUser by remember(existingConfig) { mutableStateOf(existingConfig?.sshUsername ?: "") }
   var sshPass by remember(existingConfig) { mutableStateOf(existingConfig?.sshPassword ?: "") }
+  var showPassword by remember { mutableStateOf(false) }
+  var sshCompression by remember(existingConfig) { mutableStateOf(existingConfig?.sshCompression ?: false) }
+
+  var ovpnProfileText by remember(existingConfig) { mutableStateOf(existingConfig?.ovpnProfileText ?: "") }
+  var ovpnRequiresAuth by remember(existingConfig) { mutableStateOf(existingConfig?.ovpnRequiresAuth ?: false) }
+
   var network by remember(existingConfig) { mutableStateOf(existingConfig?.network ?: "TCP") }
   var security by remember(existingConfig) { mutableStateOf(existingConfig?.security ?: "None") }
+  var useSslTls by remember(existingConfig) {
+    mutableStateOf(
+      existingConfig?.security.equals("TLS", true) || existingConfig?.security.equals("SSL", true)
+    )
+  }
   var sni by remember(existingConfig) { mutableStateOf(existingConfig?.sni ?: "") }
   var flow by remember(existingConfig) { mutableStateOf(existingConfig?.flow ?: "") }
+
   var useCustomPayload by remember(existingConfig) { mutableStateOf(existingConfig?.useCustomPayload ?: false) }
   var customPayload by remember(existingConfig) {
     mutableStateOf(
@@ -122,11 +167,38 @@ fun AddConfigScreen(
   var useProxy by remember(existingConfig) { mutableStateOf(existingConfig?.useProxy ?: false) }
   var proxyHost by remember(existingConfig) { mutableStateOf(existingConfig?.proxyHost ?: "") }
   var proxyPortText by remember(existingConfig) { mutableStateOf((existingConfig?.proxyPort ?: 8080).toString()) }
-  var tunnelOverDns by remember(existingConfig) { mutableStateOf(existingConfig?.tunnelOverDns ?: true) }
+
+  var tunnelOverDns by remember(existingConfig) { mutableStateOf(existingConfig?.tunnelOverDns ?: false) }
   var slowDnsNameserver by remember(existingConfig) { mutableStateOf(existingConfig?.slowDnsNameserver ?: "") }
   var slowDnsPublicKey by remember(existingConfig) { mutableStateOf(existingConfig?.slowDnsPublicKey ?: "") }
-  var dnsResolver by remember(existingConfig) { mutableStateOf(existingConfig?.dnsResolver ?: "1.1.1.1") }
-  var expiryDays by remember { mutableIntStateOf(7) }
+  var dnsResolver by remember(existingConfig) {
+    mutableStateOf(existingConfig?.dnsResolver?.ifBlank { "1.1.1.1:53" } ?: "1.1.1.1:53")
+  }
+
+  // Inline .ovpn document picker that fills the OpenVPN form directly
+  val ovpnPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      scope.launch {
+        val text = withContext(Dispatchers.IO) {
+          context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        }
+        if (text.isBlank()) {
+          onShowToast("Selected .ovpn file is empty")
+        } else {
+          ovpnProfileText = text
+          val parsed = ConfigSerializer.parseOvpnText(text)
+          if (configName.isBlank()) configName = parsed.name
+          if (host.isBlank() && parsed.host.isNotBlank()) host = parsed.host
+          portText = parsed.port.toString()
+          network = parsed.network
+          ovpnRequiresAuth = parsed.ovpnRequiresAuth
+          onShowToast("Loaded .ovpn profile")
+        }
+      }
+    }
+  }
 
   Column(
     modifier = Modifier
@@ -207,7 +279,6 @@ fun AddConfigScreen(
       Spacer(Modifier.height(16.dp))
 
       if (!isManualTab) {
-        // Import Tab matching screenshot 6 (4ad18f8a)
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(14.dp),
@@ -225,7 +296,7 @@ fun AddConfigScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares (incl. locked), vless/vmess links, JSON feeds, and .nxt / .ovpn files.",
+              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, vless/vmess links, JSON feeds, and .nxt / .ovpn files.",
               color = colors.textMuted,
               fontSize = 13.sp,
               lineHeight = 18.sp,
@@ -238,11 +309,7 @@ fun AddConfigScreen(
         Button(
           onClick = {
             val clip = clipboard.getText()?.text.orEmpty()
-            if (clip.isBlank()) {
-              onShowToast("Clipboard is empty")
-            } else {
-              onImportRawText(clip)
-            }
+            if (clip.isBlank()) onShowToast("Clipboard is empty") else onImportRawText(clip)
           },
           modifier = Modifier
             .fillMaxWidth()
@@ -273,13 +340,13 @@ fun AddConfigScreen(
           Text("Pick .nxt / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
       } else {
-        // Manual Tab matching screenshots 2 & 3 (a6d415c0, cd62e393)
+        // Use an official server toggle
         Row(
           modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-          Column(modifier = Modifier.weight(1f)) {
+          Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
             Text(
               text = "Use an official server",
               color = colors.textPrimary,
@@ -287,9 +354,10 @@ fun AddConfigScreen(
               fontSize = 15.sp,
             )
             Text(
-              text = "Pick a tweak type — it rides every server supporting it (SlowDNS, SSH, V2Ray).",
+              text = "Pick a tweak type — it rides every official server supporting it (V2Ray, SSH or OpenVPN failover included).",
               color = colors.textMuted,
-              fontSize = 12.sp,
+              fontSize = 11.sp,
+              lineHeight = 14.sp,
             )
           }
           Switch(
@@ -322,13 +390,23 @@ fun AddConfigScreen(
                   .background(if (active) colors.emerald else Color.Transparent)
                   .clickable {
                     selectedEngine = eng
-                    subProtocol = when (eng) {
-                      ProtocolEngine.V2RAY -> "VLESS"
-                      ProtocolEngine.SSH -> if (tunnelOverDns) "SLOWDNS" else "SSH"
-                      ProtocolEngine.OPENVPN -> "OVPN"
+                    when (eng) {
+                      ProtocolEngine.V2RAY -> {
+                        subProtocol = "VLESS"
+                        if (portText == "22" || portText == "1194") portText = "443"
+                      }
+                      ProtocolEngine.SSH -> {
+                        subProtocol = "SSH"
+                        if (portText == "443" || portText == "1194") portText = "22"
+                      }
+                      ProtocolEngine.OPENVPN -> {
+                        subProtocol = "OVPN"
+                        if (portText == "443" || portText == "22") portText = "1194"
+                      }
                     }
                   }
-                  .padding(vertical = 10.dp),
+                  .padding(vertical = 10.dp)
+                  .testTag("engine_tab_${eng.name.lowercase()}"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
               ) {
@@ -356,337 +434,590 @@ fun AddConfigScreen(
         NexoraField(
           value = configName,
           onValueChange = { configName = it },
-          placeholder = "My SlowDNS Server",
+          placeholder = "My fast server",
           testTag = "config_name_input",
         )
 
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Column(modifier = Modifier.weight(1.4f)) {
-            Text("Description (optional)", color = colors.textMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            NexoraField(
-              value = description,
-              onValueChange = { description = it },
-              placeholder = "All SIM / SlowDNS + SSH",
-            )
-          }
-          Column(modifier = Modifier.weight(0.6f)) {
-            Text("Country", color = colors.textMuted, fontSize = 12.sp)
-            Spacer(Modifier.height(4.dp))
-            NexoraField(
-              value = countryCode,
-              onValueChange = { countryCode = it.uppercase().take(2) },
-              placeholder = "BD",
-            )
-          }
-        }
-
         Spacer(Modifier.height(14.dp))
 
-        // Quick Import Card
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-          Icon(Icons.Filled.Bolt, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
-          Text("QUICK IMPORT", color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
-        }
-        Spacer(Modifier.height(6.dp))
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(16.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(12.dp)) {
+        when (selectedEngine) {
+          ProtocolEngine.V2RAY -> {
+            // QUICK IMPORT (Screenshots 3 & 4)
+            SectionLabel(Icons.Filled.Bolt, "QUICK IMPORT")
+            Spacer(Modifier.height(4.dp))
             Text(
-              text = "Paste a nexora://, vless://, or vmess:// link to auto-fill fields.",
+              text = "Paste a vmess:// or vless:// link to auto-fill the fields below.",
               color = colors.textMuted,
               fontSize = 12.sp,
             )
-            Spacer(Modifier.height(10.dp))
-            Button(
-              onClick = {
-                val clip = clipboard.getText()?.text.orEmpty()
-                if (clip.isBlank()) onShowToast("Clipboard is empty") else onImportRawText(clip)
-              },
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-              shape = RoundedCornerShape(12.dp),
-              colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(16.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
             ) {
-              Icon(Icons.Filled.ContentPaste, null, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(8.dp))
-              Text("Import from Clipboard", fontWeight = FontWeight.Bold)
+              Box(modifier = Modifier.padding(12.dp)) {
+                Button(
+                  onClick = {
+                    val clip = clipboard.getText()?.text.orEmpty().trim()
+                    if (clip.isBlank()) {
+                      onShowToast("Clipboard is empty")
+                    } else if (clip.startsWith("vless://", true) || clip.startsWith("vmess://", true)) {
+                      runCatching {
+                        ConfigSerializer.parseAnyImportedInput(clip).firstOrNull()
+                      }.getOrNull()?.let { parsed ->
+                        configName = parsed.name
+                        subProtocol = parsed.subProtocol
+                        host = parsed.host
+                        portText = parsed.port.toString()
+                        uuid = parsed.uuid
+                        network = parsed.network
+                        security = parsed.security
+                        sni = parsed.sni
+                        flow = parsed.flow
+                        onShowToast("Auto-filled from clipboard")
+                      } ?: onShowToast("Invalid V2Ray link")
+                    } else {
+                      onImportRawText(clip)
+                    }
+                  },
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                  shape = RoundedCornerShape(12.dp),
+                  colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
+                ) {
+                  Icon(Icons.Filled.ContentPaste, null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(8.dp))
+                  Text("Import from Clipboard", fontWeight = FontWeight.Bold)
+                }
+              }
             }
-          }
-        }
 
-        Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(16.dp))
 
-        // CORE DETAILS
-        SectionLabel(Icons.Filled.Terminal, "CORE DETAILS")
-        Spacer(Modifier.height(8.dp))
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              Column(modifier = Modifier.weight(1f)) {
+            // CORE DETAILS
+            SectionLabel(Icons.Filled.Dns, "CORE DETAILS")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Protocol", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
                 SimpleDropdownField(
-                  selected = subProtocol,
-                  options = listOf("SLOWDNS", "SSH", "HTTP", "VLESS", "VMESS", "OVPN"),
+                  selected = if (subProtocol == "VMESS") "VMESS" else "VLESS",
+                  options = listOf("VLESS", "VMESS"),
                   onSelect = { subProtocol = it },
                 )
-              }
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Category", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                SimpleDropdownField(
-                  selected = if (category == TunnelCategory.VIP) "VIP" else "Tunnels",
-                  options = listOf("Tunnels", "VIP"),
-                  onSelect = { category = if (it == "VIP") TunnelCategory.VIP else TunnelCategory.TUNNELS },
-                )
-              }
-            }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              Column(modifier = Modifier.weight(1.7f)) {
-                Text("Host / Address", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                NexoraField(
-                  value = host,
-                  onValueChange = { host = it },
-                  placeholder = "sg1.example.com / 1.2.3.4",
-                  testTag = "config_host_input",
-                )
-              }
-              Column(modifier = Modifier.weight(0.7f)) {
-                Text("Port", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                NexoraField(
-                  value = portText,
-                  onValueChange = { portText = it.filter(Char::isDigit).take(5) },
-                  placeholder = "443",
-                  keyboardType = KeyboardType.Number,
-                )
-              }
-            }
-
-            if (selectedEngine == ProtocolEngine.V2RAY) {
-              Text("UUID", color = colors.textMuted, fontSize = 12.sp)
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(modifier = Modifier.weight(1f)) {
-                  NexoraField(value = uuid, onValueChange = { uuid = it }, placeholder = "xxxxxxxx-xxxx-...")
-                }
-                IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
-                  Icon(Icons.Filled.Casino, "Generate UUID", tint = colors.emerald)
-                }
-              }
-            } else {
-              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text("SSH Username", color = colors.textMuted, fontSize = 12.sp)
-                  Spacer(Modifier.height(4.dp))
-                  NexoraField(value = sshUser, onValueChange = { sshUser = it }, placeholder = "nexora-user")
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                  Text("SSH Password", color = colors.textMuted, fontSize = 12.sp)
-                  Spacer(Modifier.height(4.dp))
-                  NexoraField(value = sshPass, onValueChange = { sshPass = it }, placeholder = "••••••")
-                }
-              }
-            }
-
-            Text("Server Expiry Duration", color = colors.textMuted, fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              listOf(3, 5, 7, 30).forEach { days ->
-                val active = expiryDays == days
-                Surface(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { expiryDays = days },
-                  color = if (active) colors.emerald else colors.cardElevated,
-                  shape = RoundedCornerShape(10.dp),
-                ) {
-                  Text(
-                    text = "+$days Days",
-                    color = if (active) Color(0xFF041209) else colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                  )
-                }
-              }
-            }
-          }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // TRANSPORT & SECURITY
-        SectionLabel(Icons.Filled.Hub, "TRANSPORT & SECURITY")
-        Spacer(Modifier.height(8.dp))
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Network", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                SimpleDropdownField(
-                  selected = network,
-                  options = listOf("TCP", "UDP", "WS", "GRPC"),
-                  onSelect = { network = it },
-                )
-              }
-              Column(modifier = Modifier.weight(1f)) {
-                Text("Security", color = colors.textMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(4.dp))
-                SimpleDropdownField(
-                  selected = security,
-                  options = listOf("None", "TLS", "SSL"),
-                  onSelect = { security = it },
-                )
-              }
-            }
-            Text("SNI Host / Bug Host", color = colors.textMuted, fontSize = 12.sp)
-            NexoraField(value = sni, onValueChange = { sni = it }, placeholder = "e.g. cdn.example.com")
-            Text("Flow (XTLS)", color = colors.textMuted, fontSize = 12.sp)
-            NexoraField(value = flow, onValueChange = { flow = it }, placeholder = "xtls-rprx-vision — or leave empty")
-          }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
-        // DPI BYPASS / INJECT
-        SectionLabel(Icons.Filled.Http, "DPI BYPASS / INJECT")
-        Spacer(Modifier.height(8.dp))
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ToggleFeatureRow(
-              icon = Icons.Filled.Http,
-              title = "Use Custom Payload",
-              subtitle = "Send an HTTP header request before the tunnel handshake.",
-              checked = useCustomPayload,
-              onCheckedChange = { useCustomPayload = it },
-            )
-            if (useCustomPayload) {
-              NexoraField(
-                value = customPayload,
-                onValueChange = { customPayload = it },
-                placeholder = "GET / HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
-                singleLine = false,
-              )
-              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                  "WS Upgrade" to "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
-                  "CONNECT" to "CONNECT [host_port] HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
-                ).forEach { (label, tpl) ->
-                  Surface(
-                    modifier = Modifier
-                      .clip(RoundedCornerShape(8.dp))
-                      .clickable { customPayload = tpl },
-                    color = colors.emeraldContainer,
-                    shape = RoundedCornerShape(8.dp),
-                  ) {
-                    Text(
-                      text = label,
-                      color = colors.emerald,
-                      fontSize = 11.sp,
-                      fontWeight = FontWeight.Bold,
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Column(modifier = Modifier.weight(1.7f)) {
+                    Text("Address", color = colors.textMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    NexoraField(
+                      value = host,
+                      onValueChange = { host = it },
+                      placeholder = "server.com / 1.2.3.4",
+                      testTag = "config_host_input",
+                    )
+                  }
+                  Column(modifier = Modifier.weight(0.7f)) {
+                    Text("Port", color = colors.textMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    NexoraField(
+                      value = portText,
+                      onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                      placeholder = "443",
+                      keyboardType = KeyboardType.Number,
                     )
                   }
                 }
+
+                Text("UUID", color = colors.textMuted, fontSize = 12.sp)
+                NexoraField(
+                  value = uuid,
+                  onValueChange = { uuid = it },
+                  placeholder = "xxxxxxxx-xxxx-...",
+                  trailingContent = {
+                    IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
+                      Icon(Icons.Filled.Casino, "Generate UUID", tint = colors.emerald)
+                    }
+                  },
+                )
               }
             }
 
-            ToggleFeatureRow(
-              icon = Icons.Filled.Hub,
-              title = "Use Proxy",
-              subtitle = "Route through an HTTP proxy (host:port).",
-              checked = useProxy,
-              onCheckedChange = { useProxy = it },
-            )
-            if (useProxy) {
-              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(modifier = Modifier.weight(1.7f)) {
-                  NexoraField(value = proxyHost, onValueChange = { proxyHost = it }, placeholder = "Proxy IP / Host")
+            Spacer(Modifier.height(16.dp))
+
+            // TRANSPORT & SECURITY
+            SectionLabel(Icons.Filled.SwapHoriz, "TRANSPORT & SECURITY")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Network", color = colors.textMuted, fontSize = 12.sp)
+                SimpleDropdownField(
+                  selected = network,
+                  options = listOf("TCP", "WS", "GRPC", "UDP"),
+                  onSelect = { network = it },
+                )
+
+                Text("Security", color = colors.textMuted, fontSize = 12.sp)
+                SimpleDropdownField(
+                  selected = security,
+                  options = listOf("None", "TLS", "REALITY"),
+                  onSelect = { security = it },
+                )
+
+                if (!security.equals("None", ignoreCase = true)) {
+                  Text("SNI", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(value = sni, onValueChange = { sni = it }, placeholder = "cdn.example.com")
                 }
-                Box(modifier = Modifier.weight(0.7f)) {
-                  NexoraField(
-                    value = proxyPortText,
-                    onValueChange = { proxyPortText = it.filter(Char::isDigit).take(5) },
-                    placeholder = "8080",
-                    keyboardType = KeyboardType.Number,
+
+                Text("Flow (XTLS)", color = colors.textMuted, fontSize = 12.sp)
+                NexoraField(value = flow, onValueChange = { flow = it }, placeholder = "xtls-rprx-vision — or leave empty")
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // DPI BYPASS / INJECT
+            SectionLabel(Icons.Filled.Security, "DPI BYPASS / INJECT")
+            Spacer(Modifier.height(4.dp))
+            Text(
+              text = "Front the V2Ray stream with an HTTP payload or bug-host proxy. TLS & SNI are still handled above.",
+              color = colors.textMuted,
+              fontSize = 11.sp,
+              lineHeight = 15.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Http,
+                  title = "Use Custom Payload",
+                  subtitle = "Send an HTTP request before the V2Ray handshake.",
+                  checked = useCustomPayload,
+                  onCheckedChange = { useCustomPayload = it },
+                )
+                if (useCustomPayload) {
+                  PayloadInputBlock(
+                    payload = customPayload,
+                    onPayloadChange = { customPayload = it },
+                  )
+                }
+
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Hub,
+                  title = "Use Proxy",
+                  subtitle = "Route through an HTTP proxy (bug host).",
+                  checked = useProxy,
+                  onCheckedChange = { useProxy = it },
+                )
+                if (useProxy) {
+                  ProxyFieldsRow(
+                    proxyHost = proxyHost,
+                    onProxyHostChange = { proxyHost = it },
+                    proxyPortText = proxyPortText,
+                    onProxyPortChange = { proxyPortText = it },
                   )
                 }
               }
             }
-          }
-        }
 
-        Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(16.dp))
 
-        // SLOWDNS (DNSTT)
-        SectionLabel(Icons.Filled.Waves, "SLOWDNS (DNSTT)")
-        Spacer(Modifier.height(8.dp))
-        Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
-          color = colors.card,
-          border = BorderStroke(1.dp, if (tunnelOverDns) colors.emerald else colors.cardBorder),
-        ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ToggleFeatureRow(
-              icon = Icons.Filled.Waves,
-              title = "Tunnel over DNS",
-              subtitle = "Tunnel traffic over DNSTT using Nameserver & Public Key.",
-              checked = tunnelOverDns,
-              onCheckedChange = {
-                tunnelOverDns = it
-                if (it) {
-                  if (network == "TCP") network = "UDP"
-                  if (subProtocol == "SSH") subProtocol = "SLOWDNS"
-                }
-              },
+            // SLOWDNS (DNSTT)
+            SlowDnsSectionCard(
+              subtitle = "Point the V2Ray outbound at the DNS tunnel — TLS/SNI/WS ride inside it.",
+              tunnelOverDns = tunnelOverDns,
+              onTunnelOverDnsChange = { tunnelOverDns = it },
+              nameserver = slowDnsNameserver,
+              onNameserverChange = { slowDnsNameserver = it },
+              publicKey = slowDnsPublicKey,
+              onPublicKeyChange = { slowDnsPublicKey = it },
+              dnsResolver = dnsResolver,
+              onDnsResolverChange = { dnsResolver = it },
             )
-            if (tunnelOverDns) {
-              Text("SlowDNS Nameserver (NS)", color = colors.textMuted, fontSize = 12.sp)
-              NexoraField(
-                value = slowDnsNameserver,
-                onValueChange = { slowDnsNameserver = it },
-                placeholder = "ns1.yourdomain.com",
-                testTag = "slowdns_ns_input",
-              )
-              Text("SlowDNS Public Key (Hex)", color = colors.textMuted, fontSize = 12.sp)
-              NexoraField(
-                value = slowDnsPublicKey,
-                onValueChange = { slowDnsPublicKey = it },
-                placeholder = "64-char hex public key",
-                testTag = "slowdns_key_input",
-              )
-              Text("DNS Resolver IP", color = colors.textMuted, fontSize = 12.sp)
-              NexoraField(
-                value = dnsResolver,
-                onValueChange = { dnsResolver = it },
-                placeholder = "1.1.1.1 or 8.8.8.8",
-              )
+          }
+
+          ProtocolEngine.SSH -> {
+            // SSH SERVER (Screenshots 5 & 6)
+            SectionLabel(Icons.Filled.Terminal, "SSH SERVER")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                  Column(modifier = Modifier.weight(1.7f)) {
+                    Text("Host / IP", color = colors.textMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    NexoraField(
+                      value = host,
+                      onValueChange = { host = it },
+                      placeholder = "ssh.server.com",
+                      testTag = "config_host_input",
+                    )
+                  }
+                  Column(modifier = Modifier.weight(0.7f)) {
+                    Text("Port", color = colors.textMuted, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    NexoraField(
+                      value = portText,
+                      onValueChange = { portText = it.filter(Char::isDigit).take(5) },
+                      placeholder = "22",
+                      keyboardType = KeyboardType.Number,
+                    )
+                  }
+                }
+
+                Text("Username", color = colors.textMuted, fontSize = 12.sp)
+                NexoraField(
+                  value = sshUser,
+                  onValueChange = { sshUser = it },
+                  placeholder = "username",
+                )
+
+                Text("Password", color = colors.textMuted, fontSize = 12.sp)
+                NexoraField(
+                  value = sshPass,
+                  onValueChange = { sshPass = it },
+                  placeholder = "••••••••",
+                  visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                  trailingContent = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                      Icon(
+                        imageVector = if (showPassword) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                        contentDescription = if (showPassword) "Hide password" else "Show password",
+                        tint = colors.textMuted,
+                      )
+                    }
+                  },
+                )
+              }
             }
+
+            Spacer(Modifier.height(16.dp))
+
+            // DPI BYPASS
+            SectionLabel(Icons.Filled.Security, "DPI BYPASS")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Lock,
+                  title = "Use SSL / TLS",
+                  subtitle = "Wrap the SSH stream in a TLS tunnel.",
+                  checked = useSslTls,
+                  onCheckedChange = {
+                    useSslTls = it
+                    security = if (it) "SSL" else "None"
+                  },
+                )
+                if (useSslTls) {
+                  NexoraField(value = sni, onValueChange = { sni = it }, placeholder = "SNI / Bug Host (e.g. m.facebook.com)")
+                }
+
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Http,
+                  title = "Use Custom Payload",
+                  subtitle = "Inject a custom HTTP request before connecting.",
+                  checked = useCustomPayload,
+                  onCheckedChange = { useCustomPayload = it },
+                )
+                if (useCustomPayload) {
+                  PayloadInputBlock(
+                    payload = customPayload,
+                    onPayloadChange = { customPayload = it },
+                  )
+                }
+
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Hub,
+                  title = "Use Proxy",
+                  subtitle = "Route through an HTTP proxy (bug host).",
+                  checked = useProxy,
+                  onCheckedChange = { useProxy = it },
+                )
+                if (useProxy) {
+                  ProxyFieldsRow(
+                    proxyHost = proxyHost,
+                    onProxyHostChange = { proxyHost = it },
+                    proxyPortText = proxyPortText,
+                    onProxyPortChange = { proxyPortText = it },
+                  )
+                }
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // ENHANCE
+            SectionLabel(Icons.Filled.Create, "ENHANCE")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Box(modifier = Modifier.padding(14.dp)) {
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Compress,
+                  title = "SSH Compression",
+                  subtitle = "zlib compression — helps on slow links.",
+                  checked = sshCompression,
+                  onCheckedChange = { sshCompression = it },
+                )
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // SLOWDNS (DNSTT)
+            SlowDnsSectionCard(
+              subtitle = "Carry the whole tunnel inside DNS queries.",
+              tunnelOverDns = tunnelOverDns,
+              onTunnelOverDnsChange = { tunnelOverDns = it },
+              nameserver = slowDnsNameserver,
+              onNameserverChange = { slowDnsNameserver = it },
+              publicKey = slowDnsPublicKey,
+              onPublicKeyChange = { slowDnsPublicKey = it },
+              dnsResolver = dnsResolver,
+              onDnsResolverChange = { dnsResolver = it },
+            )
+          }
+
+          ProtocolEngine.OPENVPN -> {
+            // OPENVPN PROFILE (Screenshots 7 & 8)
+            SectionLabel(Icons.Filled.Public, "OPENVPN PROFILE")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { ovpnPickerLauncher.launch(arrayOf("*/*")) }
+                    .testTag("pick_ovpn_dropzone"),
+                  shape = RoundedCornerShape(14.dp),
+                  color = colors.cardElevated,
+                  border = BorderStroke(1.dp, colors.cardBorder),
+                ) {
+                  Column(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(vertical = 22.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Filled.UploadFile,
+                      contentDescription = "Pick .ovpn file",
+                      tint = colors.emerald,
+                      modifier = Modifier.size(32.dp),
+                    )
+                    Text(
+                      text = "Tap to pick a .ovpn file",
+                      color = colors.textPrimary,
+                      fontWeight = FontWeight.SemiBold,
+                      fontSize = 14.sp,
+                    )
+                    Text(
+                      text = "or paste the profile contents below",
+                      color = colors.textMuted,
+                      fontSize = 12.sp,
+                      textAlign = TextAlign.Center,
+                    )
+                  }
+                }
+
+                Text(".ovpn Contents", color = colors.textMuted, fontSize = 12.sp)
+                OutlinedTextField(
+                  value = ovpnProfileText,
+                  onValueChange = { ovpnProfileText = it },
+                  placeholder = {
+                    Text(
+                      text = "client\nremote vpn.server.com 1194 udp\n...",
+                      color = colors.textDim,
+                      fontFamily = JetBrainsMonoFontFamily,
+                      fontSize = 12.sp,
+                    )
+                  },
+                  minLines = 5,
+                  maxLines = 8,
+                  textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = colors.textPrimary,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 12.sp,
+                  ),
+                  shape = RoundedCornerShape(12.dp),
+                  colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = colors.emerald,
+                    unfocusedBorderColor = colors.cardBorder,
+                    focusedContainerColor = colors.cardElevated,
+                    unfocusedContainerColor = colors.cardElevated,
+                  ),
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // AUTHENTICATION
+            SectionLabel(Icons.Filled.Password, "AUTHENTICATION")
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Key,
+                  title = "Profile requires username / password",
+                  subtitle = "Enable if the .ovpn has a bare auth-user-pass line.",
+                  checked = ovpnRequiresAuth,
+                  onCheckedChange = { ovpnRequiresAuth = it },
+                )
+                if (ovpnRequiresAuth) {
+                  Text("Username", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(value = sshUser, onValueChange = { sshUser = it }, placeholder = "username")
+                  Text("Password", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(
+                    value = sshPass,
+                    onValueChange = { sshPass = it },
+                    placeholder = "••••••••",
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingContent = {
+                      IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                          imageVector = if (showPassword) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                          contentDescription = null,
+                          tint = colors.textMuted,
+                        )
+                      }
+                    },
+                  )
+                }
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // DPI BYPASS (OVER TCP)
+            SectionLabel(Icons.Filled.Security, "DPI BYPASS (OVER TCP)")
+            Spacer(Modifier.height(4.dp))
+            Text(
+              text = "Front the OpenVPN connection with SNI/TLS, an HTTP payload, or a bug-host proxy. Enabling any of these forces proto TCP.",
+              color = colors.textMuted,
+              fontSize = 11.sp,
+              lineHeight = 15.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(18.dp),
+              color = colors.card,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Lock,
+                  title = "Use SSL / SNI",
+                  subtitle = "Wrap the OpenVPN stream in TLS with a spoofed SNI.",
+                  checked = useSslTls,
+                  onCheckedChange = {
+                    useSslTls = it
+                    security = if (it) "SSL" else "None"
+                    if (it) network = "TCP"
+                  },
+                )
+                if (useSslTls) {
+                  NexoraField(value = sni, onValueChange = { sni = it }, placeholder = "SNI host (e.g. m.youtube.com)")
+                }
+
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Http,
+                  title = "Use Custom Payload",
+                  subtitle = "Send an HTTP request before the OpenVPN handshake.",
+                  checked = useCustomPayload,
+                  onCheckedChange = {
+                    useCustomPayload = it
+                    if (it) network = "TCP"
+                  },
+                )
+                if (useCustomPayload) {
+                  PayloadInputBlock(
+                    payload = customPayload,
+                    onPayloadChange = { customPayload = it },
+                  )
+                }
+
+                ToggleFeatureRow(
+                  icon = Icons.Filled.Hub,
+                  title = "Use Proxy",
+                  subtitle = "Route through an HTTP proxy (bug host).",
+                  checked = useProxy,
+                  onCheckedChange = {
+                    useProxy = it
+                    if (it) network = "TCP"
+                  },
+                )
+                if (useProxy) {
+                  ProxyFieldsRow(
+                    proxyHost = proxyHost,
+                    onProxyHostChange = { proxyHost = it },
+                    proxyPortText = proxyPortText,
+                    onProxyPortChange = { proxyPortText = it },
+                  )
+                }
+              }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // SLOWDNS (DNSTT)
+            SlowDnsSectionCard(
+              subtitle = "Profile remotes are pointed at the DNS tunnel — the dnstt server reaches the real OpenVPN port.",
+              tunnelOverDns = tunnelOverDns,
+              onTunnelOverDnsChange = { tunnelOverDns = it },
+              nameserver = slowDnsNameserver,
+              onNameserverChange = { slowDnsNameserver = it },
+              publicKey = slowDnsPublicKey,
+              onPublicKeyChange = { slowDnsPublicKey = it },
+              dnsResolver = dnsResolver,
+              onDnsResolverChange = { dnsResolver = it },
+            )
           }
         }
 
@@ -694,29 +1025,58 @@ fun AddConfigScreen(
 
         Button(
           onClick = {
+            val ovpnParsed = if (selectedEngine == ProtocolEngine.OPENVPN && ovpnProfileText.isNotBlank()) {
+              ConfigSerializer.parseOvpnText(ovpnProfileText)
+            } else {
+              null
+            }
+            val effectiveHost = host.trim().ifBlank { ovpnParsed?.host.orEmpty() }
+            val effectivePort = portText.toIntOrNull() ?: ovpnParsed?.port ?: when (selectedEngine) {
+              ProtocolEngine.V2RAY -> 443
+              ProtocolEngine.SSH -> 22
+              ProtocolEngine.OPENVPN -> 1194
+            }
             val cleanName = configName.trim().ifBlank {
-              if (tunnelOverDns) "SlowDNS ${slowDnsNameserver.ifBlank { "Server" }}" else "Server ${host.ifBlank { "1" }}"
+              when {
+                tunnelOverDns && slowDnsNameserver.isNotBlank() -> "SlowDNS ${slowDnsNameserver.trim()}"
+                effectiveHost.isNotBlank() -> "${selectedEngine.displayName} $effectiveHost"
+                else -> "My ${selectedEngine.displayName} Server"
+              }
+            }
+            val effectiveNetwork = when {
+              selectedEngine == ProtocolEngine.OPENVPN && (useSslTls || useCustomPayload || useProxy) -> "TCP"
+              selectedEngine == ProtocolEngine.OPENVPN && ovpnParsed != null -> ovpnParsed.network
+              tunnelOverDns && network == "TCP" -> "UDP"
+              else -> network
+            }
+            val effectiveSecurity = when (selectedEngine) {
+              ProtocolEngine.V2RAY -> security
+              else -> if (useSslTls) "SSL" else "None"
             }
             val now = System.currentTimeMillis()
-            val expiresAt = now + expiryDays.toLong() * 24 * 60 * 60 * 1000
             val saved = TunnelConfig(
               id = existingConfig?.id ?: UUID.randomUUID().toString(),
               name = cleanName,
-              description = description.trim().ifBlank {
-                if (tunnelOverDns) "SlowDNS • $slowDnsNameserver" else "$subProtocol • $network"
-              },
-              countryCode = countryCode.ifBlank { "BD" },
-              countryGroup = "${countryCode.ifBlank { "BD" }} CONFIGS",
-              category = category.name,
+              description = existingConfig?.description?.takeIf { it.isNotBlank() } ?: "$subProtocol • $effectiveNetwork",
+              countryCode = existingConfig?.countryCode ?: "BD",
+              countryGroup = existingConfig?.countryGroup ?: "MY CONFIGS",
+              category = existingConfig?.category ?: TunnelCategory.MY_CONFIGS.name,
               protocolEngine = selectedEngine.name,
-              subProtocol = if (tunnelOverDns) "SLOWDNS" else subProtocol,
-              host = host.trim().ifBlank { slowDnsNameserver.trim() },
-              port = portText.toIntOrNull() ?: 443,
+              subProtocol = when (selectedEngine) {
+                ProtocolEngine.V2RAY -> if (subProtocol == "VMESS") "VMESS" else "VLESS"
+                ProtocolEngine.OPENVPN -> "OVPN"
+                ProtocolEngine.SSH -> "SSH"
+              },
+              host = effectiveHost,
+              port = effectivePort,
               uuid = uuid.trim(),
               sshUsername = sshUser.trim(),
               sshPassword = sshPass.trim(),
-              network = network,
-              security = security,
+              sshCompression = sshCompression,
+              ovpnProfileText = ovpnProfileText.trim(),
+              ovpnRequiresAuth = ovpnRequiresAuth,
+              network = effectiveNetwork,
+              security = effectiveSecurity,
               sni = sni.trim(),
               flow = flow.trim(),
               useOfficialServer = useOfficialServer,
@@ -728,8 +1088,8 @@ fun AddConfigScreen(
               tunnelOverDns = tunnelOverDns,
               slowDnsNameserver = slowDnsNameserver.trim(),
               slowDnsPublicKey = slowDnsPublicKey.trim(),
-              dnsResolver = dnsResolver.trim().ifBlank { "1.1.1.1" },
-              expiresAtMillis = expiresAt,
+              dnsResolver = dnsResolver.trim().ifBlank { "1.1.1.1:53" },
+              expiresAtMillis = existingConfig?.expiresAtMillis ?: (now + 7L * 24 * 60 * 60 * 1000),
               lastPingMs = existingConfig?.lastPingMs,
               createdAtMillis = existingConfig?.createdAtMillis ?: now,
             )
@@ -754,7 +1114,120 @@ fun AddConfigScreen(
 }
 
 @Composable
-private fun SectionLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String) {
+private fun SlowDnsSectionCard(
+  subtitle: String,
+  tunnelOverDns: Boolean,
+  onTunnelOverDnsChange: (Boolean) -> Unit,
+  nameserver: String,
+  onNameserverChange: (String) -> Unit,
+  publicKey: String,
+  onPublicKeyChange: (String) -> Unit,
+  dnsResolver: String,
+  onDnsResolverChange: (String) -> Unit,
+) {
+  val colors = LocalNexoraColors.current
+  SectionLabel(Icons.Filled.Dns, "SLOWDNS (DNSTT)")
+  Spacer(Modifier.height(8.dp))
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    color = colors.card,
+    border = BorderStroke(1.dp, if (tunnelOverDns) colors.emerald.copy(alpha = 0.5f) else colors.cardBorder),
+  ) {
+    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      ToggleFeatureRow(
+        icon = Icons.Filled.Waves,
+        title = "Tunnel over DNS",
+        subtitle = subtitle,
+        checked = tunnelOverDns,
+        onCheckedChange = onTunnelOverDnsChange,
+      )
+      if (tunnelOverDns) {
+        Text("Nameserver", color = colors.textMuted, fontSize = 12.sp)
+        NexoraField(
+          value = nameserver,
+          onValueChange = onNameserverChange,
+          placeholder = "ns.example.com",
+          testTag = "slowdns_ns_input",
+        )
+        Text("Public Key", color = colors.textMuted, fontSize = 12.sp)
+        NexoraField(
+          value = publicKey,
+          onValueChange = onPublicKeyChange,
+          placeholder = "hex public key",
+          testTag = "slowdns_key_input",
+        )
+        Text("DNS Resolver (host:port)", color = colors.textMuted, fontSize = 12.sp)
+        NexoraField(
+          value = dnsResolver,
+          onValueChange = onDnsResolverChange,
+          placeholder = "1.1.1.1:53",
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun PayloadInputBlock(
+  payload: String,
+  onPayloadChange: (String) -> Unit,
+) {
+  val colors = LocalNexoraColors.current
+  NexoraField(
+    value = payload,
+    onValueChange = onPayloadChange,
+    placeholder = "GET / HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
+    singleLine = false,
+  )
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    listOf(
+      "WS Upgrade" to "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+      "CONNECT" to "CONNECT [host_port] HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
+    ).forEach { (label, tpl) ->
+      Surface(
+        modifier = Modifier
+          .clip(RoundedCornerShape(8.dp))
+          .clickable { onPayloadChange(tpl) },
+        color = colors.emeraldContainer,
+        shape = RoundedCornerShape(8.dp),
+      ) {
+        Text(
+          text = label,
+          color = colors.emerald,
+          fontSize = 11.sp,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ProxyFieldsRow(
+  proxyHost: String,
+  onProxyHostChange: (String) -> Unit,
+  proxyPortText: String,
+  onProxyPortChange: (String) -> Unit,
+) {
+  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Box(modifier = Modifier.weight(1.7f)) {
+      NexoraField(value = proxyHost, onValueChange = onProxyHostChange, placeholder = "Proxy IP / Host")
+    }
+    Box(modifier = Modifier.weight(0.7f)) {
+      NexoraField(
+        value = proxyPortText,
+        onValueChange = { onProxyPortChange(it.filter(Char::isDigit).take(5)) },
+        placeholder = "8080",
+        keyboardType = KeyboardType.Number,
+      )
+    }
+  }
+}
+
+@Composable
+private fun SectionLabel(icon: ImageVector, label: String) {
   val colors = LocalNexoraColors.current
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     Icon(icon, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
@@ -764,7 +1237,7 @@ private fun SectionLabel(icon: androidx.compose.ui.graphics.vector.ImageVector, 
 
 @Composable
 private fun ToggleFeatureRow(
-  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  icon: ImageVector,
   title: String,
   subtitle: String,
   checked: Boolean,
@@ -804,6 +1277,8 @@ private fun NexoraField(
   placeholder: String,
   singleLine: Boolean = true,
   keyboardType: KeyboardType = KeyboardType.Text,
+  visualTransformation: VisualTransformation = VisualTransformation.None,
+  trailingContent: (@Composable () -> Unit)? = null,
   testTag: String? = null,
 ) {
   val colors = LocalNexoraColors.current
@@ -813,6 +1288,8 @@ private fun NexoraField(
     placeholder = { Text(placeholder, color = colors.textDim, fontSize = 13.sp) },
     singleLine = singleLine,
     keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+    visualTransformation = visualTransformation,
+    trailingIcon = trailingContent,
     textStyle = MaterialTheme.typography.bodyLarge.copy(
       color = colors.textPrimary,
       fontFamily = JetBrainsMonoFontFamily,
@@ -855,7 +1332,7 @@ private fun SimpleDropdownField(
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(selected, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-        Text("▾", color = colors.textMuted)
+        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
       }
     }
     DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {

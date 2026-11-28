@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -21,6 +22,10 @@ class SettingsDataStore(private val context: Context) {
     val BYPASS_LAN = booleanPreferencesKey("bypass_lan")
     val DARK_THEME = booleanPreferencesKey("dark_theme")
     val WALLPAPER_MODE = stringPreferencesKey("wallpaper_mode")
+    val WALLPAPER_URI = stringPreferencesKey("wallpaper_uri")
+    val WALLPAPER_DIM = floatPreferencesKey("wallpaper_dim")
+    val WALLPAPER_BLUR = floatPreferencesKey("wallpaper_blur")
+    val WALLPAPER_CARD_OPACITY = floatPreferencesKey("wallpaper_card_opacity")
     val MTU = intPreferencesKey("mtu")
     val DNS_SERVERS = stringPreferencesKey("dns_servers")
     val PING_TARGET = stringPreferencesKey("ping_target")
@@ -33,19 +38,24 @@ class SettingsDataStore(private val context: Context) {
     val TELEGRAM_URL = stringPreferencesKey("telegram_url")
     val ANNOUNCEMENT_TITLE = stringPreferencesKey("announcement_title")
     val ANNOUNCEMENT_BODY = stringPreferencesKey("announcement_body")
+    val HIDE_ANNOUNCEMENT = booleanPreferencesKey("hide_announcement")
     val ADMIN_PIN = stringPreferencesKey("admin_pin")
     val SELECTED_CONFIG_ID = stringPreferencesKey("selected_config_id")
     val AUTO_HIDE_EXPIRED = booleanPreferencesKey("auto_hide_expired")
   }
 
-  val settingsFlow: Flow<TunnelSettings> = context.nexoraDataStore.data.map { prefs ->
-    TunnelSettings(
+  private fun mapPrefs(prefs: androidx.datastore.preferences.core.Preferences): TunnelSettings {
+    return TunnelSettings(
       wakeLock = prefs[Keys.WAKE_LOCK] ?: true,
       autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
       killSwitch = prefs[Keys.KILL_SWITCH] ?: false,
       bypassLan = prefs[Keys.BYPASS_LAN] ?: true,
       darkTheme = prefs[Keys.DARK_THEME] ?: true,
       wallpaperMode = prefs[Keys.WALLPAPER_MODE] ?: "Off",
+      wallpaperUri = prefs[Keys.WALLPAPER_URI] ?: "",
+      wallpaperDim = prefs[Keys.WALLPAPER_DIM] ?: 0.35f,
+      wallpaperBlur = prefs[Keys.WALLPAPER_BLUR] ?: 0f,
+      wallpaperCardOpacity = prefs[Keys.WALLPAPER_CARD_OPACITY] ?: 0.55f,
       mtu = prefs[Keys.MTU] ?: 1500,
       dnsServers = prefs[Keys.DNS_SERVERS] ?: "8.8.8.8, 8.8.4.4, 1.1.1.1",
       pingTarget = prefs[Keys.PING_TARGET] ?: "Default",
@@ -59,38 +69,18 @@ class SettingsDataStore(private val context: Context) {
       announcementTitle = prefs[Keys.ANNOUNCEMENT_TITLE] ?: "Announcement",
       announcementBody = prefs[Keys.ANNOUNCEMENT_BODY]
         ?: "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
+      hideAnnouncement = prefs[Keys.HIDE_ANNOUNCEMENT] ?: false,
       adminPin = prefs[Keys.ADMIN_PIN] ?: "2026",
       selectedConfigId = prefs[Keys.SELECTED_CONFIG_ID] ?: "",
       autoHideExpired = prefs[Keys.AUTO_HIDE_EXPIRED] ?: false,
     )
   }
 
+  val settingsFlow: Flow<TunnelSettings> = context.nexoraDataStore.data.map(::mapPrefs)
+
   suspend fun update(transform: (TunnelSettings) -> TunnelSettings) {
     context.nexoraDataStore.edit { prefs ->
-      val current = TunnelSettings(
-        wakeLock = prefs[Keys.WAKE_LOCK] ?: true,
-        autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
-        killSwitch = prefs[Keys.KILL_SWITCH] ?: false,
-        bypassLan = prefs[Keys.BYPASS_LAN] ?: true,
-        darkTheme = prefs[Keys.DARK_THEME] ?: true,
-        wallpaperMode = prefs[Keys.WALLPAPER_MODE] ?: "Off",
-        mtu = prefs[Keys.MTU] ?: 1500,
-        dnsServers = prefs[Keys.DNS_SERVERS] ?: "8.8.8.8, 8.8.4.4, 1.1.1.1",
-        pingTarget = prefs[Keys.PING_TARGET] ?: "Default",
-        keepalive = prefs[Keys.KEEPALIVE] ?: "Balanced",
-        splitTunnelEnabled = prefs[Keys.SPLIT_TUNNEL_ENABLED] ?: false,
-        splitTunnelPackages = prefs[Keys.SPLIT_TUNNEL_PACKAGES] ?: emptySet(),
-        directBlockRule = prefs[Keys.DIRECT_BLOCK_RULE] ?: "None",
-        tlsMuxMode = prefs[Keys.TLS_MUX_MODE] ?: "Custom",
-        remoteFeedUrl = prefs[Keys.REMOTE_FEED_URL] ?: "",
-        telegramUrl = prefs[Keys.TELEGRAM_URL] ?: "https://t.me/NexoraZone45",
-        announcementTitle = prefs[Keys.ANNOUNCEMENT_TITLE] ?: "Announcement",
-        announcementBody = prefs[Keys.ANNOUNCEMENT_BODY]
-          ?: "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
-        adminPin = prefs[Keys.ADMIN_PIN] ?: "2026",
-        selectedConfigId = prefs[Keys.SELECTED_CONFIG_ID] ?: "",
-        autoHideExpired = prefs[Keys.AUTO_HIDE_EXPIRED] ?: false,
-      )
+      val current = mapPrefs(prefs)
       val next = transform(current)
       prefs[Keys.WAKE_LOCK] = next.wakeLock
       prefs[Keys.AUTO_RECONNECT] = next.autoReconnect
@@ -98,6 +88,10 @@ class SettingsDataStore(private val context: Context) {
       prefs[Keys.BYPASS_LAN] = next.bypassLan
       prefs[Keys.DARK_THEME] = next.darkTheme
       prefs[Keys.WALLPAPER_MODE] = next.wallpaperMode
+      prefs[Keys.WALLPAPER_URI] = next.wallpaperUri
+      prefs[Keys.WALLPAPER_DIM] = next.wallpaperDim
+      prefs[Keys.WALLPAPER_BLUR] = next.wallpaperBlur
+      prefs[Keys.WALLPAPER_CARD_OPACITY] = next.wallpaperCardOpacity
       prefs[Keys.MTU] = next.mtu
       prefs[Keys.DNS_SERVERS] = next.dnsServers
       prefs[Keys.PING_TARGET] = next.pingTarget
@@ -110,6 +104,7 @@ class SettingsDataStore(private val context: Context) {
       prefs[Keys.TELEGRAM_URL] = next.telegramUrl
       prefs[Keys.ANNOUNCEMENT_TITLE] = next.announcementTitle
       prefs[Keys.ANNOUNCEMENT_BODY] = next.announcementBody
+      prefs[Keys.HIDE_ANNOUNCEMENT] = next.hideAnnouncement
       prefs[Keys.ADMIN_PIN] = next.adminPin
       prefs[Keys.SELECTED_CONFIG_ID] = next.selectedConfigId
       prefs[Keys.AUTO_HIDE_EXPIRED] = next.autoHideExpired

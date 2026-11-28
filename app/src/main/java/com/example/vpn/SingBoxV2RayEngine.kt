@@ -1,0 +1,368 @@
+package com.example.vpn
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.VpnService
+import com.example.data.TunnelConfig
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NetworkInterface
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.Notification
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Real V2Ray (VLESS / VMess) engine powered by sing-box (`io.nekohasekai.libbox`).
+ * Starts a local SOCKS5 inbound on 127.0.0.1:<socksPort> which is consumed by
+ * `hev-socks5-tunnel` attached to Android's TUN interface, and protects all
+ * outbound sockets via [VpnService.protect].
+ */
+class SingBoxV2RayEngine(
+  private val context: Context,
+  private val config: TunnelConfig,
+  private val vpnService: VpnService?,
+  private val onLog: (String, Boolean) -> Unit = { _, _ -> },
+) : Closeable {
+
+  private var dnsttClient: DnsttSlowDnsClient? = null
+  private var commandServer: CommandServer? = null
+
+  var socksPort: Int = 0
+    private set
+
+  @Throws(IOException::class)
+  fun start(): Int {
+    ensureLibboxSetup(context)
+
+    val effectiveHost: String
+    val effectivePort: Int
+    if (config.tunnelOverDns) {
+      onLog("[V2Ray] Starting DNSTT SlowDNS transport (${config.slowDnsNameserver})...", false)
+      val dnstt = DnsttSlowDnsClient(
+        resolverHostPort = config.dnsResolver.ifBlank { "1.1.1.1:53" },
+        tunnelDomain = config.slowDnsNameserver.trim(),
+        publicKeyHex = config.slowDnsPublicKey.trim(),
+        vpnService = vpnService,
+        onLog = onLog,
+      )
+      dnsttClient = dnstt
+      effectivePort = dnstt.startAndHandshake(16_000L)
+      effectiveHost = "127.0.0.1"
+      onLog("[V2Ray] DNSTT active on 127.0.0.1:$effectivePort", false)
+    } else {
+      effectiveHost = config.host.trim()
+      effectivePort = config.port.coerceIn(1, 65535)
+    }
+
+    val freePort = allocateFreeLocalPort()
+    val configJson = buildSingBoxJson(effectiveHost, effectivePort, freePort)
+
+    try {
+      Libbox.checkConfig(configJson)
+    } catch (e: Exception) {
+      close()
+      throw IOException("Invalid V2Ray config: ${e.message}", e)
+    }
+
+    val handler = object : CommandServerHandler {
+      override fun getSystemProxyStatus(): SystemProxyStatus {
+        return SystemProxyStatus().apply {
+          available = false
+          enabled = false
+        }
+      }
+
+      override fun serviceReload() {}
+      override fun serviceStop() {}
+      override fun setSystemProxyEnabled(enabled: Boolean) {}
+
+      override fun writeDebugMessage(message: String) {
+        val clean = message.trim()
+        if (clean.isNotEmpty()) {
+          val isErr = clean.contains("ERROR", true) || clean.contains("FATAL", true)
+          onLog("[sing-box] $clean", isErr)
+        }
+      }
+    }
+
+    val platform = NexoraPlatformInterface()
+
+    try {
+      val server = Libbox.newCommandServer(handler, platform)
+      server.start()
+      server.startOrReloadService(configJson, OverrideOptions())
+      commandServer = server
+      socksPort = freePort
+      onLog("[V2Ray] sing-box ${Libbox.version()} running (${config.subProtocol} -> 127.0.0.1:$freePort)", false)
+      return freePort
+    } catch (e: Exception) {
+      close()
+      throw IOException("Failed to start V2Ray core: ${e.message}", e)
+    }
+  }
+
+  private fun buildSingBoxJson(targetHost: String, targetPort: Int, localSocksPort: Int): String {
+    val isVmess = config.subProtocol.equals("VMESS", ignoreCase = true)
+    val outbound = JSONObject().apply {
+      put("type", if (isVmess) "vmess" else "vless")
+      put("tag", "proxy")
+      put("server", targetHost)
+      put("server_port", targetPort)
+      put("uuid", config.uuid.trim())
+      if (isVmess) {
+        put("security", "auto")
+        put("alter_id", 0)
+      } else if (config.flow.isNotBlank()) {
+        put("flow", config.flow.trim())
+      }
+
+      val sec = config.security.trim().uppercase()
+      if (sec == "TLS" || sec == "SSL" || sec == "REALITY") {
+        val sniHost = config.sni.trim().ifBlank { config.host.trim().ifBlank { targetHost } }
+        put(
+          "tls",
+          JSONObject().apply {
+            put("enabled", true)
+            put("server_name", sniHost)
+            put("insecure", false)
+            put(
+              "utls",
+              JSONObject().apply {
+                put("enabled", true)
+                put("fingerprint", "chrome")
+              },
+            )
+          },
+        )
+      }
+
+      val net = config.network.trim().uppercase()
+      val wsHost = config.sni.trim().ifBlank { config.host.trim().ifBlank { targetHost } }
+      when (net) {
+        "WS" -> put(
+          "transport",
+          JSONObject().apply {
+            put("type", "ws")
+            put("path", "/")
+            put("headers", JSONObject().apply { put("Host", wsHost) })
+          },
+        )
+        "GRPC" -> put(
+          "transport",
+          JSONObject().apply {
+            put("type", "grpc")
+            put("service_name", "GunService")
+          },
+        )
+        "HTTP", "H2" -> put(
+          "transport",
+          JSONObject().apply {
+            put("type", "http")
+            put("host", JSONArray().put(wsHost))
+            put("path", "/")
+          },
+        )
+      }
+    }
+
+    val root = JSONObject().apply {
+      put(
+        "log",
+        JSONObject().apply {
+          put("level", "info")
+          put("timestamp", false)
+        },
+      )
+      put(
+        "dns",
+        JSONObject().apply {
+          put(
+            "servers",
+            JSONArray()
+              .put(
+                JSONObject().apply {
+                  put("tag", "dns-remote")
+                  put("address", "tcp://1.1.1.1")
+                  put("detour", "proxy")
+                },
+              )
+              .put(
+                JSONObject().apply {
+                  put("tag", "dns-direct")
+                  put("address", "1.1.1.1")
+                  put("detour", "direct")
+                },
+              ),
+          )
+          put(
+            "rules",
+            JSONArray().put(
+              JSONObject().apply {
+                put("outbound", "any")
+                put("server", "dns-direct")
+              },
+            ),
+          )
+        },
+      )
+      put(
+        "inbounds",
+        JSONArray().put(
+          JSONObject().apply {
+            put("type", "socks")
+            put("tag", "socks-in")
+            put("listen", "127.0.0.1")
+            put("listen_port", localSocksPort)
+          },
+        ),
+      )
+      put(
+        "outbounds",
+        JSONArray()
+          .put(outbound)
+          .put(
+            JSONObject().apply {
+              put("type", "direct")
+              put("tag", "direct")
+            },
+          )
+          .put(
+            JSONObject().apply {
+              put("type", "dns")
+              put("tag", "dns-out")
+            },
+          ),
+      )
+      put(
+        "route",
+        JSONObject().apply {
+          put("auto_detect_interface", true)
+          put(
+            "rules",
+            JSONArray().put(
+              JSONObject().apply {
+                put("protocol", "dns")
+                put("outbound", "dns-out")
+              },
+            ),
+          )
+          put("final", "proxy")
+        },
+      )
+    }
+    return root.toString()
+  }
+
+  private fun allocateFreeLocalPort(): Int {
+    return try {
+      ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    } catch (_: Exception) {
+      10808
+    }
+  }
+
+  override fun close() {
+    runCatching { commandServer?.closeService() }
+    runCatching { commandServer?.close() }
+    commandServer = null
+    runCatching { dnsttClient?.close() }
+    dnsttClient = null
+  }
+
+  private inner class NexoraPlatformInterface : PlatformInterface {
+    override fun autoDetectInterfaceControl(fd: Int) {
+      if (fd > 0) {
+        vpnService?.protect(fd)
+      }
+    }
+
+    override fun clearDNSCache() {}
+
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {}
+
+    override fun findConnectionOwner(
+      ipProtocol: Int,
+      sourceAddress: String,
+      sourcePort: Int,
+      destinationAddress: String,
+      destinationPort: Int,
+    ): ConnectionOwner = ConnectionOwner()
+
+    override fun getInterfaces(): NetworkInterfaceIterator {
+      return object : NetworkInterfaceIterator {
+        override fun hasNext(): Boolean = false
+        override fun next(): NetworkInterface = NetworkInterface()
+      }
+    }
+
+    override fun includeAllNetworks(): Boolean = false
+
+    override fun localDNSTransport(): LocalDNSTransport? = null
+
+    override fun openTun(options: TunOptions): Int = -1
+
+    override fun readWIFIState(): WIFIState? = null
+
+    override fun sendNotification(notification: Notification) {}
+
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      val activeIf = cm?.activeNetwork?.let { cm.getLinkProperties(it)?.interfaceName }.orEmpty()
+      if (activeIf.isNotEmpty()) {
+        runCatching { listener.updateDefaultInterface(activeIf, 0, false, false) }
+      }
+    }
+
+    override fun systemCertificates(): StringIterator {
+      return object : StringIterator {
+        override fun hasNext(): Boolean = false
+        override fun next(): String = ""
+        override fun len(): Int = 0
+      }
+    }
+
+    override fun underNetworkExtension(): Boolean = false
+
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+
+    override fun useProcFS(): Boolean = false
+  }
+
+  companion object {
+    private val setupDone = AtomicBoolean(false)
+
+    private fun ensureLibboxSetup(context: Context) {
+      if (setupDone.get()) return
+      val baseDir = File(context.filesDir, "singbox").apply { mkdirs() }
+      val workDir = File(context.filesDir, "singbox/work").apply { mkdirs() }
+      val tmpDir = File(context.cacheDir, "singbox_tmp").apply { mkdirs() }
+      val opts = SetupOptions().apply {
+        basePath = baseDir.absolutePath
+        workingPath = workDir.absolutePath
+        tempPath = tmpDir.absolutePath
+        fixAndroidStack = true
+        logMaxLines = 200
+      }
+      Libbox.setup(opts)
+      setupDone.set(true)
+    }
+  }
+}

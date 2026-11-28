@@ -64,7 +64,7 @@ fun LogsScreen(
     modifier = modifier
       .fillMaxSize()
       .padding(horizontal = 16.dp)
-      .padding(top = 8.dp, bottom = 104.dp),
+      .padding(top = 8.dp, bottom = 8.dp),
   ) {
     // Top bar
     Row(

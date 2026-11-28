@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -51,7 +53,7 @@ interface ConnectionHistoryDao {
 
 @Database(
   entities = [TunnelConfig::class, ConnectionSession::class],
-  version = 1,
+  version = 2,
   exportSchema = false,
 )
 abstract class NexoraDatabase : RoomDatabase() {
@@ -61,13 +63,24 @@ abstract class NexoraDatabase : RoomDatabase() {
   companion object {
     @Volatile private var instance: NexoraDatabase? = null
 
+    private val MIGRATION_1_2 = object : Migration(1, 2) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE tunnel_configs ADD COLUMN sshCompression INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE tunnel_configs ADD COLUMN ovpnProfileText TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE tunnel_configs ADD COLUMN ovpnRequiresAuth INTEGER NOT NULL DEFAULT 0")
+      }
+    }
+
     fun getInstance(context: Context): NexoraDatabase {
       return instance ?: synchronized(this) {
         instance ?: Room.databaseBuilder(
           context.applicationContext,
           NexoraDatabase::class.java,
           "nexora_tunnel_db",
-        ).build().also { instance = it }
+        )
+          .addMigrations(MIGRATION_1_2)
+          .build()
+          .also { instance = it }
       }
     }
   }

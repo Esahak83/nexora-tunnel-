@@ -17,10 +17,9 @@ import com.example.R
 import com.example.data.ConnectionSession
 import com.example.data.ConnectionStatus
 import com.example.data.NexoraDatabase
+import com.example.data.ProtocolEngine
 import com.example.data.SettingsDataStore
 import com.example.data.TunnelConfig
-import java.io.FileInputStream
-import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,7 +34,10 @@ class NexoraVpnService : VpnService() {
 
   private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var tunnelInterface: ParcelFileDescriptor? = null
-  private var packetLoopJob: Job? = null
+  private var hevBridge: HevTunnelBridge? = null
+  private var sshEngine: SshTunnelEngine? = null
+  private var v2RayEngine: SingBoxV2RayEngine? = null
+  private var connectJob: Job? = null
   private var statsLoopJob: Job? = null
   private var wakeLock: PowerManager.WakeLock? = null
   private var connectedSinceMillis: Long = 0L
@@ -50,35 +52,72 @@ class NexoraVpnService : VpnService() {
         val configId = intent.getStringExtra(EXTRA_CONFIG_ID).orEmpty()
         startForeground(NOTIFICATION_ID, buildNotification("Connecting NEXORA TUNNEL..."))
         launchTunnel(configId)
+        return START_NOT_STICKY
+      }
+      else -> {
+        stopSelf()
+        return START_NOT_STICKY
       }
     }
-    return START_STICKY
+  }
+
+  private fun stopAllEngines() {
+    runCatching { hevBridge?.stop() }
+    hevBridge = null
+    runCatching { tunnelInterface?.close() }
+    tunnelInterface = null
+    runCatching { sshEngine?.close() }
+    sshEngine = null
+    runCatching { v2RayEngine?.close() }
+    v2RayEngine = null
+  }
+
+  private fun failAndStop(errorMsg: String) {
+    TunnelEngineState.appendLog(errorMsg, isError = true)
+    releaseWakeLock()
+    stopAllEngines()
+    TunnelEngineState.update {
+      it.copy(
+        status = ConnectionStatus.DISCONNECTED,
+        elapsedSeconds = 0L,
+        downloadBps = 0L,
+        uploadBps = 0L,
+        latencyMs = null,
+        errorMessage = errorMsg,
+      )
+    }
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    stopSelf()
   }
 
   private fun launchTunnel(configId: String) {
-    packetLoopJob?.cancel()
+    connectJob?.cancel()
     statsLoopJob?.cancel()
-    serviceScope.launch {
-      val db = NexoraDatabase.getInstance(applicationContext)
-      val settings = SettingsDataStore(applicationContext).settingsFlow.first()
-      val config = db.configDao().getConfigById(configId)
-        ?: db.configDao().getAllConfigsOnce().firstOrNull()
+    stopAllEngines()
 
-      if (config == null) {
-        TunnelEngineState.appendLog("No tunnel configuration found", isError = true)
-        TunnelEngineState.update {
-          it.copy(status = ConnectionStatus.ERROR, errorMessage = "Select a valid configuration first")
-        }
-        stopSelf()
+    connectJob = serviceScope.launch {
+      if (!ProtocolProbeEngine.hasActiveInternetConnection(applicationContext)) {
+        failAndStop("No active mobile data or Wi-Fi connection")
         return@launch
       }
 
-      if (config.isExpired()) {
-        TunnelEngineState.appendLog("Config '${config.name}' has expired — reload configs to update", isError = true)
-        TunnelEngineState.update {
-          it.copy(status = ConnectionStatus.ERROR, errorMessage = "Selected server has expired")
-        }
-        stopSelf()
+      val db = NexoraDatabase.getInstance(applicationContext)
+      val settings = SettingsDataStore(applicationContext).settingsFlow.first()
+      val config = db.configDao().getConfigById(configId)
+
+      if (config == null) {
+        failAndStop("Select a valid configuration first")
+        return@launch
+      }
+
+      val validationErr = config.validateForConnect()
+      if (validationErr != null) {
+        failAndStop(validationErr)
+        return@launch
+      }
+
+      if (config.protocolEngine == ProtocolEngine.OPENVPN.name) {
+        failAndStop("OpenVPN native core is not bundled yet — use SSH, SlowDNS, or V2Ray (VLESS/VMess)")
         return@launch
       }
 
@@ -99,37 +138,94 @@ class NexoraVpnService : VpnService() {
         )
       }
 
-      TunnelEngineState.appendLog("Starting ${config.name} (${config.primarySummaryLabel()} / ${config.network})", isHighlight = true)
-      val probe = ProtocolProbeEngine.runConfigHandshake(config, this@NexoraVpnService)
-      probe.steps.forEach { step -> TunnelEngineState.appendLog(step) }
+      TunnelEngineState.appendLog(
+        "Starting ${config.name} (${config.primarySummaryLabel()} / ${config.network})",
+        isHighlight = true,
+      )
+
+      val logSink: (String, Boolean) -> Unit = { msg, isErr ->
+        TunnelEngineState.appendLog(msg, isError = isErr)
+      }
+
+      val primaryDns = settings.dnsServers.split(",")
+        .map { it.trim() }
+        .firstOrNull { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) }
+        ?: "1.1.1.1"
+
+      val connectStartMs = System.currentTimeMillis()
+      val socksPort: Int = try {
+        when (config.protocolEngine) {
+          ProtocolEngine.V2RAY.name -> {
+            val engine = SingBoxV2RayEngine(
+              context = applicationContext,
+              config = config,
+              vpnService = this@NexoraVpnService,
+              onLog = logSink,
+            )
+            v2RayEngine = engine
+            engine.start()
+          }
+          else -> {
+            val engine = SshTunnelEngine(
+              config = config,
+              vpnService = this@NexoraVpnService,
+              fallbackDns = primaryDns,
+              onLog = logSink,
+            )
+            sshEngine = engine
+            engine.start()
+          }
+        }
+      } catch (e: Exception) {
+        failAndStop(e.message ?: "Failed to initialize tunnel engine")
+        return@launch
+      }
+
+      val handshakeMs = (System.currentTimeMillis() - connectStartMs).toInt().coerceAtLeast(1)
 
       if (settings.wakeLock) acquireWakeLock()
 
-      val tunPfd = buildVpnInterface(config, settings.mtu, settings.dnsServers, settings.bypassLan, settings.splitTunnelEnabled, settings.splitTunnelPackages)
+      val tunPfd = buildVpnInterface(
+        config = config,
+        mtu = settings.mtu,
+        dnsList = settings.dnsServers,
+        bypassLan = settings.bypassLan,
+        splitEnabled = settings.splitTunnelEnabled,
+        splitPackages = settings.splitTunnelPackages,
+      )
       if (tunPfd == null) {
-        TunnelEngineState.appendLog("Failed to establish Android TUN interface", isError = true)
-        disconnectTunnel("TUN establish failed")
+        failAndStop("Failed to establish Android TUN interface")
         return@launch
       }
 
       tunnelInterface = tunPfd
-      connectedSinceMillis = System.currentTimeMillis()
-      val initialLatency = if (probe.latencyMs > 0) probe.latencyMs else null
-      if (initialLatency != null) {
-        db.configDao().updatePing(config.id, initialLatency)
+
+      try {
+        val bridge = HevTunnelBridge(applicationContext)
+        bridge.start(tunPfd = tunPfd, mtu = settings.mtu, socksPort = socksPort)
+        hevBridge = bridge
+      } catch (e: Throwable) {
+        failAndStop("tun2socks failed: ${e.message}")
+        return@launch
       }
+
+      connectedSinceMillis = System.currentTimeMillis()
+      db.configDao().updatePing(config.id, handshakeMs)
 
       TunnelEngineState.update {
         it.copy(
           status = ConnectionStatus.CONNECTED,
-          latencyMs = initialLatency,
-          latencyHistory = if (initialLatency != null) listOf(initialLatency) else emptyList(),
+          latencyMs = handshakeMs,
+          latencyHistory = listOf(handshakeMs),
+          errorMessage = null,
         )
       }
-      TunnelEngineState.appendLog("TUN interface 10.0.0.2/24 up (MTU ${settings.mtu}) • Tunnel connected", isHighlight = true)
+      TunnelEngineState.appendLog(
+        "TUN 10.0.0.2/24 -> 127.0.0.1:$socksPort (MTU ${settings.mtu}) • Tunnel connected",
+        isHighlight = true,
+      )
       updateNotification("Connected • ${config.name}")
 
-      startPacketLoop(tunPfd)
       startTelemetryLoop(config)
     }
   }
@@ -184,60 +280,77 @@ class NexoraVpnService : VpnService() {
     }
   }
 
-  private fun startPacketLoop(pfd: ParcelFileDescriptor) {
-    packetLoopJob = serviceScope.launch {
-      val input = FileInputStream(pfd.fileDescriptor)
-      val packet = ByteBuffer.allocate(32767)
-      var tunBytesOut = 0L
-      try {
-        while (isActive) {
-          packet.clear()
-          val length = input.read(packet.array())
-          if (length > 0) {
-            tunBytesOut += length
-            TunnelEngineState.update { state ->
-              state.copy(totalBytesOut = state.totalBytesOut.coerceAtLeast(tunBytesOut))
-            }
-          } else {
-            delay(50)
-          }
-        }
-      } catch (_: Exception) {
-      }
-    }
-  }
-
   private fun startTelemetryLoop(config: TunnelConfig) {
     statsLoopJob = serviceScope.launch {
       val uid = android.os.Process.myUid()
-      var prevRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
-      var prevTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
+      var prevTunRx = 0L
+      var prevTunTx = 0L
+      var prevUidRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
+      var prevUidTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
       var tick = 0L
 
       while (isActive) {
         delay(1000L)
         tick++
-        val curRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
-        val curTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
-        val deltaRx = (curRx - prevRx).coerceAtLeast(0L)
-        val deltaTx = (curTx - prevTx).coerceAtLeast(0L)
-        prevRx = curRx
-        prevTx = curTx
 
-        val pingHost = config.host.ifBlank { config.dnsResolver.ifBlank { "1.1.1.1" } }
-        val newPing = if (tick == 1L || tick % 4L == 0L) {
+        if (!ProtocolProbeEngine.hasActiveInternetConnection(applicationContext)) {
+          disconnectTunnel("Data connection lost — tunnel stopped")
+          break
+        }
+
+        val activeSsh = sshEngine
+        if (activeSsh != null && !activeSsh.isConnected()) {
+          disconnectTunnel("SSH tunnel disconnected by remote host")
+          break
+        }
+
+        val hevStats = hevBridge?.readStatsBytes()
+        val socks = activeSsh?.socksServer
+        val (deltaRx, deltaTx, totalRx, totalTx) = when {
+          socks != null -> {
+            val curRx = socks.bytesIn.get()
+            val curTx = socks.bytesOut.get()
+            val dRx = (curRx - prevTunRx).coerceAtLeast(0L)
+            val dTx = (curTx - prevTunTx).coerceAtLeast(0L)
+            prevTunRx = curRx
+            prevTunTx = curTx
+            listOf(dRx, dTx, curRx, curTx)
+          }
+          hevStats != null && (hevStats.first > 0L || hevStats.second > 0L) -> {
+            val curRx = hevStats.first
+            val curTx = hevStats.second
+            val dRx = (curRx - prevTunRx).coerceAtLeast(0L)
+            val dTx = (curTx - prevTunTx).coerceAtLeast(0L)
+            prevTunRx = curRx
+            prevTunTx = curTx
+            listOf(dRx, dTx, curRx, curTx)
+          }
+          else -> {
+            val curRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
+            val curTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
+            val dRx = (curRx - prevUidRx).coerceAtLeast(0L)
+            val dTx = (curTx - prevUidTx).coerceAtLeast(0L)
+            prevUidRx = curRx
+            prevUidTx = curTx
+            val stateSnap = TunnelEngineState.state.value
+            listOf(dRx, dTx, stateSnap.totalBytesIn + dRx, stateSnap.totalBytesOut + dTx)
+          }
+        }
+
+        val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
+        val newPing = if (tick % 6L == 0L) {
           val measured = if (config.tunnelOverDns) {
             ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
           } else {
             ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)
           }
-          if (measured > 0) measured else null
+          if (measured > 0) measured else TunnelEngineState.state.value.latencyMs
         } else {
           TunnelEngineState.state.value.latencyMs
         }
 
         TunnelEngineState.update { current ->
-          val history = if (newPing != null && (tick == 1L || tick % 4L == 0L)) {
+          val history = if (newPing != null && tick % 6L == 0L) {
             (current.latencyHistory + newPing).takeLast(14)
           } else {
             current.latencyHistory
@@ -246,8 +359,8 @@ class NexoraVpnService : VpnService() {
             elapsedSeconds = tick,
             downloadBps = deltaRx,
             uploadBps = deltaTx,
-            totalBytesIn = current.totalBytesIn + deltaRx,
-            totalBytesOut = current.totalBytesOut + deltaTx,
+            totalBytesIn = totalRx,
+            totalBytesOut = totalTx,
             latencyMs = newPing,
             latencyHistory = history,
           )
@@ -257,7 +370,7 @@ class NexoraVpnService : VpnService() {
   }
 
   private fun disconnectTunnel(reason: String) {
-    packetLoopJob?.cancel()
+    connectJob?.cancel()
     statsLoopJob?.cancel()
     val snapshot = TunnelEngineState.state.value
 
@@ -277,11 +390,7 @@ class NexoraVpnService : VpnService() {
     }
     connectedSinceMillis = 0L
 
-    try {
-      tunnelInterface?.close()
-    } catch (_: Exception) {
-    }
-    tunnelInterface = null
+    stopAllEngines()
     releaseWakeLock()
 
     TunnelEngineState.update {
@@ -361,13 +470,10 @@ class NexoraVpnService : VpnService() {
   }
 
   override fun onDestroy() {
-    packetLoopJob?.cancel()
+    connectJob?.cancel()
     statsLoopJob?.cancel()
     releaseWakeLock()
-    try {
-      tunnelInterface?.close()
-    } catch (_: Exception) {
-    }
+    stopAllEngines()
     serviceScope.cancel()
     super.onDestroy()
   }

@@ -1,5 +1,6 @@
 package com.example.ui.theme
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -8,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 private val NexoraDarkColorScheme = darkColorScheme(
   primary = NexoraEmerald,
@@ -55,9 +55,22 @@ private val NexoraShapes = Shapes(
 @Composable
 fun NexoraTheme(
   darkTheme: Boolean = true,
+  wallpaperActive: Boolean = false,
+  cardOpacity: Float = 1f,
   content: @Composable () -> Unit,
 ) {
-  val extended = if (darkTheme) DarkNexoraColors else LightNexoraColors
+  val base = if (darkTheme) DarkNexoraColors else LightNexoraColors
+  val clampedOpacity = cardOpacity.coerceIn(0.25f, 1f)
+  val extended = if (wallpaperActive) {
+    base.copy(
+      canvas = Color.Transparent,
+      card = base.card.copy(alpha = clampedOpacity),
+      cardElevated = base.cardElevated.copy(alpha = (clampedOpacity + 0.1f).coerceAtMost(0.95f)),
+      navPillBg = base.navPillBg.copy(alpha = (clampedOpacity + 0.18f).coerceAtMost(0.96f)),
+    )
+  } else {
+    base
+  }
   val colorScheme = if (darkTheme) NexoraDarkColorScheme else NexoraLightColorScheme
 
   CompositionLocalProvider(LocalNexoraColors provides extended) {

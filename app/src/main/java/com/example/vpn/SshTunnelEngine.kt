@@ -1,0 +1,320 @@
+package com.example.vpn
+
+import android.net.VpnService
+import com.example.data.TunnelConfig
+import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.SocketFactory
+import com.jcraft.jsch.UserInfo
+import java.io.Closeable
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Properties
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+/**
+ * Full SSH VPN tunnel engine backed by JSch + optional DNSTT SlowDNS transport,
+ * SSL/TLS SNI wrapping, HTTP Proxy CONNECT, and Custom HTTP Payload injection.
+ * Exposes a local RFC 1928 SOCKS5 proxy fed into hev-socks5-tunnel.
+ */
+class SshTunnelEngine(
+  private val config: TunnelConfig,
+  private val vpnService: VpnService?,
+  private val fallbackDns: String = "1.1.1.1",
+  private val onLog: (String, Boolean) -> Unit = { _, _ -> },
+) : Closeable, TunnelDialer {
+
+  private var dnsttClient: DnsttSlowDnsClient? = null
+  private var session: Session? = null
+  var socksServer: LocalSocks5Server? = null
+    private set
+
+  val socksPort: Int
+    get() = socksServer?.listenPort ?: 0
+
+  @Throws(IOException::class)
+  fun start(): Int {
+    val username = config.sshUsername.trim()
+    if (username.isBlank()) {
+      throw IOException("SSH username is required")
+    }
+
+    val connectHost: String
+    val connectPort: Int
+
+    if (config.tunnelOverDns) {
+      onLog("[SSH] Starting DNSTT SlowDNS transport (${config.slowDnsNameserver})...", false)
+      val dnstt = DnsttSlowDnsClient(
+        resolverHostPort = config.dnsResolver.ifBlank { "1.1.1.1:53" },
+        tunnelDomain = config.slowDnsNameserver.trim(),
+        publicKeyHex = config.slowDnsPublicKey.trim(),
+        vpnService = vpnService,
+        onLog = onLog,
+      )
+      dnsttClient = dnstt
+      connectPort = dnstt.startAndHandshake(16_000L)
+      connectHost = "127.0.0.1"
+      onLog("[SSH] DNSTT tunnel active on 127.0.0.1:$connectPort -> authenticating SSH", false)
+    } else {
+      val host = config.host.trim()
+      if (host.isBlank()) throw IOException("SSH host is required")
+      connectHost = host
+      connectPort = config.port.coerceIn(1, 65535)
+    }
+
+    val jsch = JSch()
+    val sess = jsch.getSession(username, connectHost, connectPort).apply {
+      setPassword(config.sshPassword)
+      setSocketFactory(NexoraSshSocketFactory())
+      userInfo = object : UserInfo, com.jcraft.jsch.UIKeyboardInteractive {
+        override fun getPassphrase(): String? = null
+        override fun getPassword(): String = config.sshPassword
+        override fun promptPassword(message: String?): Boolean = true
+        override fun promptPassphrase(message: String?): Boolean = false
+        override fun promptYesNo(message: String?): Boolean = true
+        override fun showMessage(message: String?) {}
+        override fun promptKeyboardInteractive(
+          destination: String?,
+          name: String?,
+          instruction: String?,
+          prompt: Array<out String>?,
+          echo: BooleanArray?,
+        ): Array<String> = Array(prompt?.size ?: 0) { config.sshPassword }
+      }
+
+      val props = Properties().apply {
+        put("StrictHostKeyChecking", "no")
+        put("PreferredAuthentications", "password,keyboard-interactive")
+        if (config.sshCompression) {
+          put("compression.s2c", "zlib@openssh.com,zlib,none")
+          put("compression.c2s", "zlib@openssh.com,zlib,none")
+          put("compression_level", "6")
+        }
+      }
+      setConfig(props)
+      serverAliveInterval = 20_000
+      serverAliveCountMax = 3
+    }
+
+    try {
+      onLog("[SSH] Authenticating $username@$connectHost:$connectPort...", false)
+      sess.connect(if (config.tunnelOverDns) 25_000 else 15_000)
+      session = sess
+      onLog("[SSH] Authenticated (${sess.serverVersion})", false)
+    } catch (e: Exception) {
+      close()
+      throw IOException("SSH authentication failed: ${e.message}", e)
+    }
+
+    val socks = LocalSocks5Server(
+      dialer = this,
+      fallbackDnsServer = fallbackDns,
+      onLog = onLog,
+    )
+    val port = socks.start(10808)
+    socksServer = socks
+    onLog("[SOCKS5] Local forwarder listening on 127.0.0.1:$port", false)
+    return port
+  }
+
+  fun isConnected(): Boolean = session?.isConnected == true
+
+  @Throws(IOException::class)
+  override fun openTcpStream(host: String, port: Int): TunnelStream {
+    val sess = session ?: throw IOException("SSH session is closed")
+    if (!sess.isConnected) throw IOException("SSH session disconnected")
+    return try {
+      val channel = sess.openChannel("direct-tcpip") as ChannelDirectTCPIP
+      channel.setHost(host)
+      channel.setPort(port)
+      channel.setOrgIPAddress("127.0.0.1")
+      channel.setOrgPort(0)
+      val inp = channel.inputStream
+      val out = channel.outputStream
+      channel.connect(12_000)
+      object : TunnelStream {
+        override val input: InputStream = inp
+        override val output: OutputStream = out
+        override fun close() {
+          runCatching { channel.disconnect() }
+        }
+      }
+    } catch (e: Exception) {
+      throw IOException("SSH forward to $host:$port failed: ${e.message}", e)
+    }
+  }
+
+  override fun close() {
+    runCatching { socksServer?.close() }
+    socksServer = null
+    runCatching { session?.disconnect() }
+    session = null
+    runCatching { dnsttClient?.close() }
+    dnsttClient = null
+  }
+
+  private inner class NexoraSshSocketFactory : SocketFactory {
+    private var activeInput: InputStream? = null
+    private var activeOutput: OutputStream? = null
+
+    override fun createSocket(host: String, port: Int): Socket {
+      val raw = Socket()
+      raw.tcpNoDelay = true
+      val isLoopback = host == "127.0.0.1" || host == "localhost"
+      if (!isLoopback) {
+        vpnService?.protect(raw)
+      }
+
+      if (config.tunnelOverDns) {
+        raw.connect(InetSocketAddress(host, port), 15_000)
+        raw.soTimeout = 60_000
+        activeInput = raw.getInputStream()
+        activeOutput = raw.getOutputStream()
+        return raw
+      }
+
+      val effectiveHost = config.host.trim().ifBlank { host }
+      val effectivePort = config.port.coerceIn(1, 65535)
+      val useProxy = config.useProxy && config.proxyHost.isNotBlank()
+      val useSsl = config.security.equals("TLS", ignoreCase = true) ||
+        config.security.equals("SSL", ignoreCase = true)
+
+      var transportSocket: Socket = raw
+      if (useProxy) {
+        val pHost = config.proxyHost.trim()
+        val pPort = config.proxyPort.coerceIn(1, 65535)
+        onLog("[HTTP] Connecting via proxy $pHost:$pPort -> $effectiveHost:$effectivePort", false)
+        raw.connect(InetSocketAddress(pHost, pPort), 12_000)
+        raw.soTimeout = 15_000
+        val out = raw.getOutputStream()
+        val inp = PushbackInputStream(raw.getInputStream(), 8192)
+        val reqText = if (config.useCustomPayload && config.customPayload.isNotBlank()) {
+          formatPayloadTemplate(config.customPayload, effectiveHost, effectivePort)
+        } else {
+          "CONNECT $effectiveHost:$effectivePort HTTP/1.1\r\nHost: $effectiveHost:$effectivePort\r\nProxy-Connection: Keep-Alive\r\n\r\n"
+        }
+        sendPayloadAndConsumeHttpHeader(reqText, out, inp, requireHttp200 = true)
+        activeInput = inp
+        activeOutput = out
+      } else {
+        raw.connect(InetSocketAddress(effectiveHost, effectivePort), 12_000)
+        raw.soTimeout = 15_000
+      }
+
+      if (useSsl) {
+        val sniHost = config.sni.ifBlank { effectiveHost }.trim()
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val ssl = factory.createSocket(transportSocket, sniHost, effectivePort, true) as SSLSocket
+        val params = ssl.sslParameters
+        params.serverNames = listOf(SNIHostName(sniHost))
+        ssl.sslParameters = params
+        ssl.startHandshake()
+        onLog("[TLS] SNI=$sniHost (${ssl.session.protocol})", false)
+        transportSocket = ssl
+      }
+
+      if (!useProxy && config.useCustomPayload && config.customPayload.isNotBlank()) {
+        val out = transportSocket.getOutputStream()
+        val inp = PushbackInputStream(transportSocket.getInputStream(), 8192)
+        val reqText = formatPayloadTemplate(config.customPayload, effectiveHost, effectivePort)
+        sendPayloadAndConsumeHttpHeader(reqText, out, inp, requireHttp200 = false)
+        activeInput = inp
+        activeOutput = out
+      } else if (!useProxy) {
+        activeInput = transportSocket.getInputStream()
+        activeOutput = transportSocket.getOutputStream()
+      }
+
+      transportSocket.soTimeout = 0
+      return transportSocket
+    }
+
+    override fun getInputStream(socket: Socket): InputStream {
+      return activeInput ?: socket.getInputStream()
+    }
+
+    override fun getOutputStream(socket: Socket): OutputStream {
+      return activeOutput ?: socket.getOutputStream()
+    }
+
+    private fun formatPayloadTemplate(template: String, host: String, port: Int): String {
+      return template
+        .replace("[host_port]", "$host:$port")
+        .replace("[host]", host)
+        .replace("[port]", port.toString())
+        .replace("[protocol]", "HTTP/1.1")
+        .replace("[crlf]", "\r\n")
+        .replace("[cr]", "\r")
+        .replace("[lf]", "\n")
+    }
+
+    private fun sendPayloadAndConsumeHttpHeader(
+      payload: String,
+      out: OutputStream,
+      inp: PushbackInputStream,
+      requireHttp200: Boolean,
+    ) {
+      val segments = payload.split("[split]")
+      for (seg in segments) {
+        if (seg.isNotEmpty()) {
+          out.write(seg.toByteArray(Charsets.UTF_8))
+          out.flush()
+          if (segments.size > 1) Thread.sleep(100)
+        }
+      }
+
+      val probe = ByteArray(5)
+      val read = readUpTo(inp, probe)
+      if (read > 0) {
+        val head = String(probe, 0, read, Charsets.US_ASCII)
+        inp.unread(probe, 0, read)
+        if (head.startsWith("HTTP/", ignoreCase = true)) {
+          val headerBlock = readUntilDoubleCrlf(inp)
+          val statusLine = headerBlock.lineSequence().firstOrNull().orEmpty()
+          onLog("[HTTP] $statusLine", false)
+          if (requireHttp200 && !statusLine.contains(" 200") && !statusLine.contains(" 101")) {
+            throw IOException("Proxy/Payload rejected connection: $statusLine")
+          }
+        }
+      }
+    }
+
+    private fun readUpTo(inp: InputStream, buf: ByteArray): Int {
+      var off = 0
+      while (off < buf.size) {
+        val n = inp.read(buf, off, buf.size - off)
+        if (n < 0) break
+        off += n
+        if (off >= 4) break
+      }
+      return off
+    }
+
+    private fun readUntilDoubleCrlf(inp: InputStream): String {
+      val sb = StringBuilder()
+      var prev3 = 0
+      var prev2 = 0
+      var prev1 = 0
+      while (sb.length < 16384) {
+        val b = inp.read()
+        if (b < 0) break
+        sb.append(b.toChar())
+        if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+          break
+        }
+        prev3 = prev2
+        prev2 = prev1
+        prev1 = b
+      }
+      return sb.toString()
+    }
+  }
+}

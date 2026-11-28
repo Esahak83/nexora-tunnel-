@@ -30,9 +30,11 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -44,7 +46,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -72,7 +73,6 @@ import com.example.data.TunnelConfig
 import com.example.data.TunnelSettings
 import com.example.ui.components.CountryFlagBadge
 import com.example.ui.components.ProtocolChip
-import com.example.ui.components.formatExpiryCountdown
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
@@ -111,6 +111,7 @@ fun ConfigsScreen(
       .filter {
         searchQuery.isBlank() ||
           it.name.contains(searchQuery, ignoreCase = true) ||
+          it.host.contains(searchQuery, ignoreCase = true) ||
           it.description.contains(searchQuery, ignoreCase = true) ||
           it.subProtocol.contains(searchQuery, ignoreCase = true) ||
           it.slowDnsNameserver.contains(searchQuery, ignoreCase = true)
@@ -124,8 +125,12 @@ fun ConfigsScreen(
       }
   }
 
-  val grouped = remember(filtered) {
-    filtered.groupBy { it.countryGroup.ifBlank { "${it.countryCode} CONFIGS" } }
+  val grouped = remember(filtered, selectedCategory) {
+    if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+      if (filtered.isEmpty()) emptyMap() else mapOf("MY CONFIGS" to filtered)
+    } else {
+      filtered.groupBy { it.countryGroup.ifBlank { "${it.countryCode} CONFIGS" } }
+    }
   }
 
   Column(
@@ -231,7 +236,7 @@ fun ConfigsScreen(
 
     Spacer(Modifier.height(12.dp))
 
-    // Tunnels / VIP Segmented Toggle
+    // My Configs / Tunnels / VIP 3-Tab Segmented Toggle (Screenshot 2)
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(16.dp),
@@ -244,6 +249,7 @@ fun ConfigsScreen(
           .padding(4.dp),
       ) {
         listOf(
+          Triple(TunnelCategory.MY_CONFIGS, "My Configs", Icons.Filled.Person),
           Triple(TunnelCategory.TUNNELS, "Tunnels", Icons.Filled.Verified),
           Triple(TunnelCategory.VIP, "VIP", Icons.Filled.WorkspacePremium),
         ).forEach { (cat, label, icon) ->
@@ -288,14 +294,18 @@ fun ConfigsScreen(
       ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Icon(
-            imageVector = Icons.Filled.Dns,
+            imageVector = if (selectedCategory == TunnelCategory.MY_CONFIGS) Icons.Filled.Person else Icons.Filled.Dns,
             contentDescription = null,
             tint = colors.textDim,
             modifier = Modifier.size(44.dp),
           )
           Spacer(Modifier.height(10.dp))
           Text(
-            text = "No configs in this tab yet",
+            text = if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+              "No custom configs saved yet"
+            } else {
+              "No configs in this tab yet"
+            },
             color = colors.textMuted,
             fontSize = 14.sp,
           )
@@ -326,7 +336,16 @@ fun ConfigsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                CountryFlagBadge(itemsInGroup.firstOrNull()?.countryCode ?: "BD")
+                if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+                  Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(16.dp),
+                  )
+                } else {
+                  CountryFlagBadge(itemsInGroup.firstOrNull()?.countryCode ?: "BD")
+                }
                 Text(
                   text = groupTitle.uppercase(),
                   color = colors.textMuted,
@@ -361,6 +380,7 @@ fun ConfigsScreen(
             ConfigItemCard(
               config = config,
               isSelected = config.id == settings.selectedConfigId,
+              isMyConfig = selectedCategory == TunnelCategory.MY_CONFIGS,
               onSelect = { onSelectConfig(config) },
               onEdit = { onEditConfig(config) },
               onRenew = { renewTarget = config },
@@ -369,7 +389,7 @@ fun ConfigsScreen(
             )
           }
         }
-        item { Spacer(Modifier.height(104.dp)) }
+        item { Spacer(Modifier.height(12.dp)) }
       }
     }
   }
@@ -433,6 +453,7 @@ fun ConfigsScreen(
 private fun ConfigItemCard(
   config: TunnelConfig,
   isSelected: Boolean,
+  isMyConfig: Boolean,
   onSelect: () -> Unit,
   onEdit: () -> Unit,
   onRenew: () -> Unit,
@@ -441,7 +462,6 @@ private fun ConfigItemCard(
 ) {
   val colors = LocalNexoraColors.current
   var menuExpanded by remember { mutableStateOf(false) }
-  val (expiryLabel, severity) = formatExpiryCountdown(config.expiresAtMillis)
 
   Surface(
     modifier = Modifier
@@ -469,63 +489,33 @@ private fun ConfigItemCard(
         border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
       ) {
         Box(contentAlignment = Alignment.Center) {
-          CountryFlagBadge(config.countryCode)
+          if (isMyConfig) {
+            Icon(
+              imageVector = Icons.Filled.Storage,
+              contentDescription = null,
+              tint = colors.limeCore,
+              modifier = Modifier.size(22.dp),
+            )
+          } else {
+            CountryFlagBadge(config.countryCode)
+          }
         }
       }
 
       Spacer(Modifier.width(12.dp))
 
       Column(modifier = Modifier.weight(1f)) {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = config.name,
-            color = colors.textPrimary,
-            fontFamily = SpaceGroteskFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-          )
-          Surface(
-            shape = RoundedCornerShape(50),
-            color = when (severity) {
-              2 -> colors.crimson.copy(alpha = 0.16f)
-              1 -> colors.amber.copy(alpha = 0.16f)
-              else -> colors.emeraldContainer
-            },
-          ) {
-            Text(
-              text = expiryLabel,
-              color = when (severity) {
-                2 -> colors.crimson
-                1 -> colors.amber
-                else -> colors.emerald
-              },
-              fontFamily = JetBrainsMonoFontFamily,
-              fontSize = 10.sp,
-              fontWeight = FontWeight.Bold,
-              modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-            )
-          }
-        }
+        Text(
+          text = config.name,
+          color = colors.textPrimary,
+          fontFamily = SpaceGroteskFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = 15.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
 
-        if (config.description.isNotBlank()) {
-          Spacer(Modifier.height(2.dp))
-          Text(
-            text = config.description,
-            color = colors.textMuted,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
         Row(
           verticalAlignment = Alignment.CenterVertically,
@@ -534,38 +524,42 @@ private fun ConfigItemCard(
           config.protocolChips().take(3).forEachIndexed { idx, chip ->
             ProtocolChip(text = chip, kind = idx)
           }
-          Spacer(Modifier.width(2.dp))
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = config.displayEndpoint(),
+            color = colors.textMuted,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
           val ping = config.lastPingMs
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Box(
-              modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(
-                  when {
-                    ping == null -> colors.textDim
-                    ping > 0 -> colors.emerald
-                    else -> colors.amber
-                  }
-                )
-            )
-            Text(
-              text = when {
-                ping == null -> "--"
-                ping > 0 -> "${ping}ms"
-                else -> "no reply"
-              },
-              color = when {
-                ping == null -> colors.textDim
-                ping > 0 -> colors.emerald
-                else -> colors.amber
-              },
-              fontFamily = JetBrainsMonoFontFamily,
-              fontSize = 11.sp,
-            )
+          if (ping != null) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Box(
+                modifier = Modifier
+                  .size(6.dp)
+                  .clip(CircleShape)
+                  .background(if (ping > 0) colors.emerald else colors.amber)
+              )
+              Text(
+                text = if (ping > 0) "${ping}ms" else "--",
+                color = if (ping > 0) colors.emerald else colors.amber,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+              )
+            }
           }
         }
       }
