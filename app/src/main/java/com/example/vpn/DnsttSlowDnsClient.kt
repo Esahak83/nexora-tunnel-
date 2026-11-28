@@ -345,7 +345,7 @@ class DnsttSlowDnsClient(
   private val rcvOutOfOrder = HashMap<Int, KcpSegment>()
   private val pendingAcks = mutableListOf<Pair<Int, Int>>() // (sn, ts)
   private val kcpRecvStream = LinkedBlockingQueue<ByteArray>()
-  private val txIdCounter = AtomicInteger(random.nextInt(1, 65000))
+  private val txIdCounter = AtomicInteger(1 + random.nextInt(64999))
 
   // Noise transport cipher states (set after NK handshake succeeds)
   private val noiseSendLock = Any()

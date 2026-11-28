@@ -25,6 +25,17 @@ class VpnServiceCrashGuardTest {
   }
 
   @Test
+  fun dnsttClientInstantiatesCleanly() {
+    val client = com.example.vpn.DnsttSlowDnsClient(
+      resolverHostPort = "1.1.1.1:53",
+      tunnelDomain = "ns-th2.vpnjantit.com",
+      publicKeyHex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      vpnService = null,
+    )
+    client.close()
+  }
+
+  @Test
   fun vpnjantitSlowDnsConfigValidationChecksRequiredFields() {
     val valid = TunnelConfig(
       name = "Esahak",
