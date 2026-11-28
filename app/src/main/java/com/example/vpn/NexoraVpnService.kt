@@ -369,7 +369,18 @@ class NexoraVpnService : VpnService() {
 
         val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
         val newPing = if (tick % 6L == 0L) {
-          val measured = if (config.tunnelOverDns) {
+          val measured = if (activeSsh != null && activeSsh.isConnected()) {
+            val t0 = System.currentTimeMillis()
+            val tunnelPing = runCatching {
+              activeSsh.openTcpStream("1.1.1.1", 80).use {
+                (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+              }
+            }.getOrDefault(-1)
+            if (tunnelPing > 0) tunnelPing
+            else if (config.tunnelOverDns) {
+              ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
+            } else -1
+          } else if (config.tunnelOverDns) {
             ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
           } else {
             ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)

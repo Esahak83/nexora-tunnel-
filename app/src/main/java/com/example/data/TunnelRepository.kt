@@ -34,20 +34,33 @@ class TunnelRepository(
   suspend fun ensureSeeded() {
     val existing = configDao.getAllConfigsOnce()
     if (existing.isNotEmpty()) {
-      // Clean any legacy provider labels on pre-seeded starter items
+      // Only clean legacy labels on pre-seeded starter items; never overwrite user-created servers.
+      // Also heal any user-created vpnjantit config whose NS was previously rewritten to nexoratunnel.net.
       val migrated = existing.mapNotNull { cfg ->
-        val needsCleanup = cfg.name.contains("vpnjantit", ignoreCase = true) ||
-          cfg.slowDnsNameserver.contains("vpnjantit", ignoreCase = true) ||
-          cfg.sshUsername.contains("vpnjantit", ignoreCase = true)
-        if (needsCleanup) {
-          cfg.copy(
-            name = cfg.name.replace(" (Vpnjantit)", " Direct", ignoreCase = true)
-              .replace("Vpnjantit", "NEXORA", ignoreCase = true),
-            slowDnsNameserver = cfg.slowDnsNameserver.replace("vpnjantit.com", "nexoratunnel.net", ignoreCase = true),
-            sshUsername = if (cfg.sshUsername.equals("vpnjantit-user", ignoreCase = true)) "nexora-user" else cfg.sshUsername,
-          )
+        if (!cfg.isDefault) {
+          val isVpnJantitUserConfig = cfg.host.contains("vpnjantit.com", ignoreCase = true) ||
+            cfg.sshUsername.contains("vpnjantit.com", ignoreCase = true)
+          if (isVpnJantitUserConfig && cfg.slowDnsNameserver.contains("nexoratunnel.net", ignoreCase = true)) {
+            cfg.copy(
+              slowDnsNameserver = cfg.slowDnsNameserver.replace("nexoratunnel.net", "vpnjantit.com", ignoreCase = true),
+            )
+          } else {
+            null
+          }
         } else {
-          null
+          val needsCleanup = cfg.name.contains("vpnjantit", ignoreCase = true) ||
+            cfg.slowDnsNameserver.contains("vpnjantit", ignoreCase = true) ||
+            cfg.sshUsername.contains("vpnjantit", ignoreCase = true)
+          if (needsCleanup) {
+            cfg.copy(
+              name = cfg.name.replace(" (Vpnjantit)", " Direct", ignoreCase = true)
+                .replace("Vpnjantit", "NEXORA", ignoreCase = true),
+              slowDnsNameserver = cfg.slowDnsNameserver.replace("vpnjantit.com", "nexoratunnel.net", ignoreCase = true),
+              sshUsername = if (cfg.sshUsername.equals("vpnjantit-user", ignoreCase = true)) "nexora-user" else cfg.sshUsername,
+            )
+          } else {
+            null
+          }
         }
       }
       if (migrated.isNotEmpty()) configDao.upsertAll(migrated)

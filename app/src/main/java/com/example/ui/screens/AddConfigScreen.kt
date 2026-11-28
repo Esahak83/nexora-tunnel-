@@ -1161,8 +1161,29 @@ private fun SlowDnsSectionCard(
         NexoraField(
           value = dnsResolver,
           onValueChange = onDnsResolverChange,
-          placeholder = "1.1.1.1:53",
+          placeholder = "8.8.8.8:53",
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          listOf("8.8.8.8:53", "8.8.4.4:53", "1.1.1.1:53").forEach { preset ->
+            val selected = dnsResolver.trim() == preset
+            Surface(
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onDnsResolverChange(preset) },
+              color = if (selected) colors.emerald else colors.emeraldContainer,
+              shape = RoundedCornerShape(8.dp),
+            ) {
+              Text(
+                text = preset,
+                color = if (selected) Color(0xFF041209) else colors.emerald,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              )
+            }
+          }
+        }
       }
     }
   }

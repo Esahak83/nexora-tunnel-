@@ -171,10 +171,10 @@ object DnsttWireCodec {
   /**
    * Parses TXT answer records from a DNS response packet, returning (rcode, listOfKcpPackets).
    */
-  fun parseDnsTxtResponse(packet: ByteArray, length: Int, expectedTxId: Int): Pair<Int, List<ByteArray>> {
+  fun parseDnsTxtResponse(packet: ByteArray, length: Int, expectedTxId: Int = -1): Pair<Int, List<ByteArray>> {
     if (length < 12) return -1 to emptyList()
     val txId = ((packet[0].toInt() and 0xFF) shl 8) or (packet[1].toInt() and 0xFF)
-    if (txId != (expectedTxId and 0xFFFF)) return -1 to emptyList()
+    if (expectedTxId >= 0 && txId != (expectedTxId and 0xFFFF)) return -1 to emptyList()
 
     val flags = ((packet[2].toInt() and 0xFF) shl 8) or (packet[3].toInt() and 0xFF)
     val isResponse = (flags and 0x8000) != 0
@@ -381,12 +381,18 @@ class DnsttSlowDnsClient(
 
     onLog("[DNSTT] MTU=$mtu MSS=$mss -> $resolverHost:$resolverPort ($tunnelDomain)", false)
 
-    // Launch KCP + DNS polling worker
-    val dnsPollThread = Thread({ runDnsKcpLoop(udp, resolverAddr, resolverPort) }, "dnstt-kcp-dns").apply {
+    // Launch full-duplex async DNS UDP receiver + KCP sender/poller
+    val dnsRecvThread = Thread({ runDnsRecvLoop(udp) }, "dnstt-dns-rx").apply {
       isDaemon = true
       start()
     }
-    threads += dnsPollThread
+    threads += dnsRecvThread
+
+    val dnsSendThread = Thread({ runDnsSendLoop(udp, resolverAddr, resolverPort) }, "dnstt-kcp-tx").apply {
+      isDaemon = true
+      start()
+    }
+    threads += dnsSendThread
 
     // Execute Noise NK handshake over KCP stream
     try {
@@ -488,57 +494,72 @@ class DnsttSlowDnsClient(
     return readExactFromKcp(len, deadlineMs)
   }
 
-  private fun runDnsKcpLoop(udp: DatagramSocket, resolverAddr: InetAddress, resolverPort: Int) {
+  @Volatile
+  private var lastDataReceivedAt = System.currentTimeMillis()
+  @Volatile
+  private var consecutivePollMisses = 0
+  private val inFlightQueries = AtomicInteger(0)
+
+  private fun runDnsRecvLoop(udp: DatagramSocket) {
     val rxBuf = ByteArray(4096)
-    var lastPollAt = 0L
-    var lastDataReceivedAt = System.currentTimeMillis()
-    var consecutivePollMisses = 0
     var rcodeErrorCount = 0
+    while (running.get() && !udp.isClosed) {
+      try {
+        val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
+        udp.receive(rxPacket)
+        inFlightQueries.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+        val (rcode, rawKcpPackets) = DnsttWireCodec.parseDnsTxtResponse(rxPacket.data, rxPacket.length, expectedTxId = -1)
+        if (rcode > 0) {
+          rcodeErrorCount++
+          if (rcodeErrorCount >= 8) {
+            onLog("[DNSTT] Resolver returned DNS RCODE=$rcode for $tunnelDomain", true)
+            rcodeErrorCount = 0
+          }
+        } else if (rcode == 0) {
+          rcodeErrorCount = 0
+        }
+        if (rawKcpPackets.isNotEmpty()) {
+          lastDataReceivedAt = System.currentTimeMillis()
+          consecutivePollMisses = 0
+          rawKcpPackets.forEach { raw -> processIncomingKcp(raw) }
+        } else {
+          consecutivePollMisses++
+        }
+      } catch (_: IOException) {
+        if (!running.get() || udp.isClosed) break
+        inFlightQueries.set(0)
+        consecutivePollMisses++
+      }
+    }
+  }
+
+  private fun runDnsSendLoop(udp: DatagramSocket, resolverAddr: InetAddress, resolverPort: Int) {
+    var lastPollAt = 0L
 
     while (running.get() && !udp.isClosed) {
       val now = System.currentTimeMillis()
       val kcpToSend: ByteArray? = buildNextKcpPacket(now)
+      val activeInFlight = inFlightQueries.get()
+      val recentlyActive = (now - lastDataReceivedAt) < 2000L
 
       val pollIntervalMs = when {
         kcpToSend != null -> 0L
-        now - lastDataReceivedAt < 1500L -> 30L
-        consecutivePollMisses < 12 -> 120L
+        recentlyActive && activeInFlight < 4 -> 35L
+        consecutivePollMisses < 12 && activeInFlight < 2 -> 120L
         else -> 320L
       }
 
-      if (kcpToSend != null || now - lastPollAt >= pollIntervalMs) {
+      if ((kcpToSend != null && activeInFlight < 8) || (kcpToSend == null && now - lastPollAt >= pollIntervalMs && activeInFlight < 4)) {
         lastPollAt = now
         val txId = txIdCounter.incrementAndGet() and 0xFFFF
         val upstreamFrame = DnsttWireCodec.buildUpstreamFrame(clientId, kcpToSend, random)
         val dnsQuery = DnsttWireCodec.buildTxtDnsQuery(txId, upstreamFrame, tunnelDomain)
-
         try {
+          inFlightQueries.incrementAndGet()
           udp.send(DatagramPacket(dnsQuery, dnsQuery.size, resolverAddr, resolverPort))
-
-          // Wait briefly for the corresponding TXT reply (with adaptive timeout)
-          udp.soTimeout = if (kcpToSend != null || consecutivePollMisses < 5) 900 else 1200
-          val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
-          udp.receive(rxPacket)
-          val (rcode, rawKcpPackets) = DnsttWireCodec.parseDnsTxtResponse(rxPacket.data, rxPacket.length, txId)
-          if (rcode > 0) {
-            rcodeErrorCount++
-            if (rcodeErrorCount >= 8) {
-              onLog("[DNSTT] Resolver returned DNS RCODE=$rcode for $tunnelDomain", true)
-              rcodeErrorCount = 0
-            }
-          } else if (rcode == 0) {
-            rcodeErrorCount = 0
-          }
-
-          if (rawKcpPackets.isNotEmpty()) {
-            lastDataReceivedAt = System.currentTimeMillis()
-            consecutivePollMisses = 0
-            rawKcpPackets.forEach { raw -> processIncomingKcp(raw) }
-          } else {
-            consecutivePollMisses++
-          }
         } catch (_: IOException) {
-          consecutivePollMisses++
+          inFlightQueries.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+          if (!running.get() || udp.isClosed) break
         }
       } else {
         kcpLock.withLock {

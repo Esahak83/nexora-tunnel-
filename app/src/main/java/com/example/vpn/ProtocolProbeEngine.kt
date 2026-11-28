@@ -31,13 +31,24 @@ object ProtocolProbeEngine {
 
   fun hasActiveInternetConnection(context: Context): Boolean {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-    val network = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(network) ?: return false
-    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    val hasTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
-      caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-      caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-    return hasNet && hasTransport
+    fun NetworkCapabilities.isPhysicalDataOrWifi(): Boolean {
+      val hasTransport = hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+        hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+        hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+      if (!hasTransport || hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+      return hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+        hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+    }
+
+    cm.activeNetwork?.let { net ->
+      cm.getNetworkCapabilities(net)?.let { caps ->
+        if (caps.isPhysicalDataOrWifi()) return true
+      }
+    }
+    @Suppress("DEPRECATION")
+    return cm.allNetworks.any { net ->
+      cm.getNetworkCapabilities(net)?.isPhysicalDataOrWifi() == true
+    }
   }
 
   suspend fun measureTcpLatency(
@@ -69,7 +80,7 @@ object ProtocolProbeEngine {
     resolverIp: String,
     tunnelDomain: String,
     vpnService: VpnService? = null,
-    timeoutMs: Int = 3000,
+    timeoutMs: Int = 4500,
   ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
     val rawResolver = resolverIp.ifBlank { "1.1.1.1:53" }.trim()
     val dnsHost = rawResolver.substringBefore(":").ifBlank { "1.1.1.1" }
