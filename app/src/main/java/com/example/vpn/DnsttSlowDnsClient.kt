@@ -364,6 +364,16 @@ class DnsttSlowDnsClient(
   private val smuxStreams = ConcurrentHashMap<Int, LocalBridgeStream>()
 
   private val threads = mutableListOf<Thread>()
+  private val udpSentCount = AtomicInteger(0)
+  private val udpRxCount = AtomicInteger(0)
+  private val kcpRxCount = AtomicInteger(0)
+  @Volatile
+  private var lastDnsRcode = 0
+
+  fun diagnosticsSummary(): String {
+    val (qSize, bufSize) = kcpLock.withLock { sndQueue.size to sndBuf.size }
+    return "tx=${udpSentCount.get()} rx=${udpRxCount.get()} kcpRx=${kcpRxCount.get()} rcode=$lastDnsRcode rtt=${srttMs}ms rto=${rxRtoMs}ms q=$qSize buf=$bufSize"
+  }
 
   @Throws(IOException::class)
   fun startAndHandshake(timeoutMs: Long = 14_000L): Int {
@@ -538,18 +548,21 @@ class DnsttSlowDnsClient(
       try {
         val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
         udp.receive(rxPacket)
+        udpRxCount.incrementAndGet()
         recordQueryCompleted()
         val (rcode, rawKcpPackets) = DnsttWireCodec.parseDnsTxtResponse(rxPacket.data, rxPacket.length, expectedTxId = -1)
+        if (rcode >= 0) lastDnsRcode = rcode
         if (rcode > 0) {
           rcodeErrorCount++
-          if (rcodeErrorCount >= 8) {
-            onLog("[DNSTT] Resolver returned DNS RCODE=$rcode for $tunnelDomain", true)
+          if (rcodeErrorCount >= 3) {
+            onLog("[DNSTT] Resolver returned DNS RCODE=$rcode for $tunnelDomain (${diagnosticsSummary()})", true)
             rcodeErrorCount = 0
           }
         } else if (rcode == 0) {
           rcodeErrorCount = 0
         }
         if (rawKcpPackets.isNotEmpty()) {
+          kcpRxCount.addAndGet(rawKcpPackets.size)
           lastDataReceivedAt = System.currentTimeMillis()
           consecutivePollMisses = 0
           rawKcpPackets.forEach { raw -> processIncomingKcp(raw) }
@@ -575,17 +588,17 @@ class DnsttSlowDnsClient(
       val kcpToSend: ByteArray? = buildNextKcpPacket(now)
       val activeInFlight = activeInFlightCount(now)
       val hasPendingSnd = kcpLock.withLock { sndBuf.isNotEmpty() || sndQueue.isNotEmpty() }
-      val recentlyActive = (now - lastDataReceivedAt) < 3000L || hasPendingSnd
+      val recentlyActive = (now - lastDataReceivedAt) < 3500L || hasPendingSnd
 
       val pollIntervalMs = when {
         kcpToSend != null -> 0L
-        recentlyActive && activeInFlight < 4 -> 55L
-        consecutivePollMisses < 16 && activeInFlight < 2 -> 140L
-        else -> 340L
+        recentlyActive && activeInFlight < 6 -> 45L
+        consecutivePollMisses < 18 && activeInFlight < 3 -> 120L
+        else -> 300L
       }
 
-      val canSendData = kcpToSend != null && activeInFlight < 8
-      val canSendPoll = kcpToSend == null && now - lastPollAt >= pollIntervalMs && activeInFlight < 4
+      val canSendData = kcpToSend != null && activeInFlight < 14
+      val canSendPoll = kcpToSend == null && now - lastPollAt >= pollIntervalMs && activeInFlight < 6
 
       if (canSendData || canSendPoll) {
         if (canSendData && now - lastDataSentAt < 2L) {
@@ -603,6 +616,7 @@ class DnsttSlowDnsClient(
         val dnsQuery = DnsttWireCodec.buildTxtDnsQuery(txId, upstreamFrame, tunnelDomain)
         try {
           recordQuerySent(sendNow)
+          udpSentCount.incrementAndGet()
           udp.send(DatagramPacket(dnsQuery, dnsQuery.size, resolverAddr, resolverPort))
         } catch (_: IOException) {
           recordQueryCompleted()

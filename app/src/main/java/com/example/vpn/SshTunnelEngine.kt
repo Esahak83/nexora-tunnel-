@@ -16,6 +16,8 @@ import java.io.PushbackInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Properties
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -34,6 +36,7 @@ class SshTunnelEngine(
 
   private var dnsttClient: DnsttSlowDnsClient? = null
   private var session: Session? = null
+  private val slowDnsOpenLimiter = Semaphore(4)
   var socksServer: LocalSocks5Server? = null
     private set
 
@@ -131,7 +134,17 @@ class SshTunnelEngine(
   override fun openTcpStream(host: String, port: Int): TunnelStream {
     val sess = session ?: throw IOException("SSH session is closed")
     if (!sess.isConnected) throw IOException("SSH session disconnected")
+
+    var permitAcquired = false
+    if (config.tunnelOverDns) {
+      permitAcquired = slowDnsOpenLimiter.tryAcquire(20, TimeUnit.SECONDS)
+      if (!permitAcquired) {
+        throw IOException("SSH forward to $host:$port skipped: SlowDNS channel queue busy (${dnsttClient?.diagnosticsSummary() ?: ""})")
+      }
+    }
+
     val channel = sess.openChannel("direct-tcpip") as ChannelDirectTCPIP
+    val t0 = System.currentTimeMillis()
     return try {
       channel.setHost(host)
       channel.setPort(port)
@@ -139,7 +152,7 @@ class SshTunnelEngine(
       channel.setOrgPort(0)
       val inp = channel.inputStream
       val out = channel.outputStream
-      val timeoutMs = if (config.tunnelOverDns) 30_000 else 15_000
+      val timeoutMs = if (config.tunnelOverDns) 25_000 else 15_000
       channel.connect(timeoutMs)
       object : TunnelStream {
         override val input: InputStream = inp
@@ -149,8 +162,15 @@ class SshTunnelEngine(
         }
       }
     } catch (e: Exception) {
+      val elapsed = System.currentTimeMillis() - t0
+      val code = runCatching { channel.exitStatus }.getOrDefault(-1)
+      val diag = dnsttClient?.diagnosticsSummary()?.let { " | $it" }.orEmpty()
       runCatching { channel.disconnect() }
-      throw IOException("SSH forward to $host:$port failed: ${e.message}", e)
+      throw IOException("SSH forward to $host:$port failed (code=$code, ${elapsed}ms$diag): ${e.message}", e)
+    } finally {
+      if (permitAcquired) {
+        slowDnsOpenLimiter.release()
+      }
     }
   }
 
