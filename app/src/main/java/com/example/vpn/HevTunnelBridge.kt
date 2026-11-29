@@ -32,7 +32,7 @@ class HevTunnelBridge(
       appendLine("  udp: 'udp'")
       appendLine("misc:")
       appendLine("  task-stack-size: 81920")
-      appendLine("  connect-timeout: 10000")
+      appendLine("  connect-timeout: 30000")
       appendLine("  read-write-timeout: 60000")
       appendLine("  log-level: warn")
     }

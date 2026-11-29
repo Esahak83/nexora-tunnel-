@@ -45,6 +45,8 @@ class LocalSocks5Server(
   private var serverSocket: ServerSocket? = null
   private val executor: ExecutorService = Executors.newCachedThreadPool()
   private val activeSockets = ConcurrentHashMap.newKeySet<Closeable>()
+  private data class CachedDnsEntry(val response: ByteArray, val expiresAtMs: Long)
+  private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
 
   val bytesIn = AtomicLong(0L)
   val bytesOut = AtomicLong(0L)
@@ -291,6 +293,26 @@ class LocalSocks5Server(
     if (dstPort != 53) return
 
     bytesOut.addAndGet(payload.size.toLong())
+    val cacheKey = extractDnsQuestionKey(payload)
+    val nowMs = System.currentTimeMillis()
+    if (cacheKey != null) {
+      val cached = dnsCache[cacheKey]
+      if (cached != null && cached.expiresAtMs > nowMs && cached.response.size >= 12) {
+        val resp = cached.response.copyOf()
+        resp[0] = payload[0]
+        resp[1] = payload[1]
+        val outPacket = ByteArray(addrHeaderEnd + resp.size)
+        System.arraycopy(packet, 0, outPacket, 0, addrHeaderEnd)
+        outPacket[0] = 0
+        outPacket[1] = 0
+        outPacket[2] = 0
+        System.arraycopy(resp, 0, outPacket, addrHeaderEnd, resp.size)
+        runCatching { udpSocket.send(DatagramPacket(outPacket, outPacket.size, clientAddr)) }
+        bytesIn.addAndGet(resp.size.toLong())
+        return
+      }
+    }
+
     val targetDns = if (dstHost.startsWith("10.") || dstHost == "127.0.0.1") {
       fallbackDnsServer
     } else {
@@ -316,6 +338,16 @@ class LocalSocks5Server(
       dataIn.readFully(respPayload)
       bytesIn.addAndGet(respPayload.size.toLong())
 
+      if (cacheKey != null && respPayload.size >= 12) {
+        val flags = ((respPayload[2].toInt() and 0xFF) shl 8) or (respPayload[3].toInt() and 0xFF)
+        val rcode = flags and 0x0F
+        val anCount = ((respPayload[6].toInt() and 0xFF) shl 8) or (respPayload[7].toInt() and 0xFF)
+        if (rcode == 0 && anCount > 0) {
+          if (dnsCache.size > 256) dnsCache.clear()
+          dnsCache[cacheKey] = CachedDnsEntry(respPayload.copyOf(), System.currentTimeMillis() + 45_000L)
+        }
+      }
+
       // Re-use original SOCKS5 UDP header (RSV + FRAG + ATYP + ADDR + PORT)
       val outPacket = ByteArray(addrHeaderEnd + respPayload.size)
       System.arraycopy(packet, 0, outPacket, 0, addrHeaderEnd)
@@ -329,6 +361,28 @@ class LocalSocks5Server(
     } finally {
       runCatching { stream?.close() }
     }
+  }
+
+  private fun extractDnsQuestionKey(dnsPayload: ByteArray): String? {
+    if (dnsPayload.size < 17) return null
+    val qdCount = ((dnsPayload[4].toInt() and 0xFF) shl 8) or (dnsPayload[5].toInt() and 0xFF)
+    if (qdCount != 1) return null
+    var pos = 12
+    val name = StringBuilder()
+    var hops = 0
+    while (pos < dnsPayload.size && hops++ < 64) {
+      val len = dnsPayload[pos].toInt() and 0xFF
+      pos++
+      if (len == 0) break
+      if ((len and 0xC0) != 0 || pos + len > dnsPayload.size) return null
+      if (name.isNotEmpty()) name.append('.')
+      name.append(String(dnsPayload, pos, len, Charsets.US_ASCII).lowercase())
+      pos += len
+    }
+    if (pos + 4 > dnsPayload.size) return null
+    val qType = ((dnsPayload[pos].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 1].toInt() and 0xFF)
+    val qClass = ((dnsPayload[pos + 2].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 3].toInt() and 0xFF)
+    return "$name:$qType:$qClass"
   }
 
   private fun pipeBytes(src: InputStream, dst: OutputStream, counter: AtomicLong) {

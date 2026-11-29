@@ -275,18 +275,20 @@ class NexoraVpnService : VpnService() {
         .addAddress("10.0.0.2", 24)
         .addRoute("0.0.0.0", 0)
 
-      val resolvers = dnsList.split(",")
-        .map { it.trim() }
-        .filter { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) }
-        .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
-      resolvers.forEach { dns -> builder.addDnsServer(dns) }
-
-      if (config.tunnelOverDns) {
-        val cleanResolverIp = config.dnsResolver.trim().substringBefore(":")
-        if (cleanResolverIp.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))) {
-          builder.addDnsServer(cleanResolverIp)
+      val resolvers = buildList {
+        dnsList.split(",")
+          .map { it.trim() }
+          .filter { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) }
+          .ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+          .forEach { add(it) }
+        if (config.tunnelOverDns) {
+          val cleanResolverIp = config.dnsResolver.trim().substringBefore(":")
+          if (cleanResolverIp.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+"))) {
+            add(cleanResolverIp)
+          }
         }
-      }
+      }.distinct()
+      resolvers.forEach { dns -> builder.addDnsServer(dns) }
 
       try {
         builder.addDisallowedApplication(packageName)
@@ -311,6 +313,7 @@ class NexoraVpnService : VpnService() {
   }
 
   private fun startTelemetryLoop(config: TunnelConfig) {
+    val pingInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     statsLoopJob = serviceScope.launch {
       val uid = android.os.Process.myUid()
       var prevTunRx = 0L
@@ -367,43 +370,47 @@ class NexoraVpnService : VpnService() {
           }
         }
 
-        val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
-        val newPing = if (tick % 6L == 0L) {
-          val measured = if (activeSsh != null && activeSsh.isConnected()) {
-            val t0 = System.currentTimeMillis()
-            val tunnelPing = runCatching {
-              activeSsh.openTcpStream("1.1.1.1", 80).use {
-                (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+        if (tick % 12L == 0L && pingInFlight.compareAndSet(false, true)) {
+          val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
+          serviceScope.launch {
+            try {
+              val measured = if (activeSsh != null && activeSsh.isConnected()) {
+                val t0 = System.currentTimeMillis()
+                val tunnelPing = runCatching {
+                  activeSsh.openTcpStream("1.1.1.1", 80).use {
+                    (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+                  }
+                }.getOrDefault(-1)
+                if (tunnelPing > 0) tunnelPing
+                else if (config.tunnelOverDns) {
+                  ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
+                } else -1
+              } else if (config.tunnelOverDns) {
+                ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
+              } else {
+                ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)
               }
-            }.getOrDefault(-1)
-            if (tunnelPing > 0) tunnelPing
-            else if (config.tunnelOverDns) {
-              ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
-            } else -1
-          } else if (config.tunnelOverDns) {
-            ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
-          } else {
-            ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)
+              if (measured > 0) {
+                TunnelEngineState.update { current ->
+                  current.copy(
+                    latencyMs = measured,
+                    latencyHistory = (current.latencyHistory + measured).takeLast(14),
+                  )
+                }
+              }
+            } finally {
+              pingInFlight.set(false)
+            }
           }
-          if (measured > 0) measured else TunnelEngineState.state.value.latencyMs
-        } else {
-          TunnelEngineState.state.value.latencyMs
         }
 
         TunnelEngineState.update { current ->
-          val history = if (newPing != null && tick % 6L == 0L) {
-            (current.latencyHistory + newPing).takeLast(14)
-          } else {
-            current.latencyHistory
-          }
           current.copy(
             elapsedSeconds = tick,
             downloadBps = deltaRx,
             uploadBps = deltaTx,
             totalBytesIn = totalRx,
             totalBytesOut = totalTx,
-            latencyMs = newPing,
-            latencyHistory = history,
           )
         }
       }

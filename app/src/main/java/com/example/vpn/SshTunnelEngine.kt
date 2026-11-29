@@ -100,8 +100,8 @@ class SshTunnelEngine(
         }
       }
       setConfig(props)
-      serverAliveInterval = 20_000
-      serverAliveCountMax = 3
+      serverAliveInterval = if (config.tunnelOverDns) 30_000 else 20_000
+      serverAliveCountMax = if (config.tunnelOverDns) 5 else 3
     }
 
     try {
@@ -131,15 +131,16 @@ class SshTunnelEngine(
   override fun openTcpStream(host: String, port: Int): TunnelStream {
     val sess = session ?: throw IOException("SSH session is closed")
     if (!sess.isConnected) throw IOException("SSH session disconnected")
+    val channel = sess.openChannel("direct-tcpip") as ChannelDirectTCPIP
     return try {
-      val channel = sess.openChannel("direct-tcpip") as ChannelDirectTCPIP
       channel.setHost(host)
       channel.setPort(port)
       channel.setOrgIPAddress("127.0.0.1")
       channel.setOrgPort(0)
       val inp = channel.inputStream
       val out = channel.outputStream
-      channel.connect(12_000)
+      val timeoutMs = if (config.tunnelOverDns) 30_000 else 15_000
+      channel.connect(timeoutMs)
       object : TunnelStream {
         override val input: InputStream = inp
         override val output: OutputStream = out
@@ -148,6 +149,7 @@ class SshTunnelEngine(
         }
       }
     } catch (e: Exception) {
+      runCatching { channel.disconnect() }
       throw IOException("SSH forward to $host:$port failed: ${e.message}", e)
     }
   }
@@ -175,7 +177,7 @@ class SshTunnelEngine(
 
       if (config.tunnelOverDns) {
         raw.connect(InetSocketAddress(host, port), 15_000)
-        raw.soTimeout = 60_000
+        raw.soTimeout = 0
         activeInput = raw.getInputStream()
         activeOutput = raw.getOutputStream()
         return raw
