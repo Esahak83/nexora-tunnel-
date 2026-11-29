@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.os.Build
+import com.example.BuildConfig
 import com.example.vpn.ProtocolProbeEngine
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -286,7 +287,7 @@ class TunnelRepository(
     }
 
     DeviceSessionInfo(
-      appLabel = "NEXORA TUNNEL v1.0.57",
+      appLabel = "NEXORA TUNNEL v${BuildConfig.VERSION_NAME}",
       systemInfo = "android ${Build.MODEL} (${Build.VERSION.RELEASE})",
       localIps = localIps,
       publicIp = publicIp,

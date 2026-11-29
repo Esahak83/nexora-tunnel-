@@ -341,14 +341,20 @@ class DnsttSlowDnsClient(
   private var rcvNxt = 0
   private var remoteWnd = 64
   private var pendingWins = false
-  private var srttMs = 600L
-  private var rttVarMs = 200L
-  private var rxRtoMs = 1000L
+  private var srttMs = 350L
+  private var rttVarMs = 100L
+  private var rxRtoMs = 500L
   private val sndQueue = ArrayDeque<ByteArray>()
-  private data class InFlightSeg(val seg: KcpSegment, var resendAt: Long, var rto: Long, var xmit: Int = 1)
+  private data class InFlightSeg(
+    val seg: KcpSegment,
+    var resendAt: Long,
+    var rto: Long,
+    var xmit: Int = 1,
+    var fastack: Int = 0,
+  )
   private val sndBuf = LinkedHashMap<Int, InFlightSeg>()
   private val rcvOutOfOrder = HashMap<Int, KcpSegment>()
-  private val pendingAcks = mutableListOf<Pair<Int, Int>>() // (sn, ts)
+  private val pendingAcks = LinkedHashMap<Int, Int>() // sn -> ts (deduplicated)
   private val kcpRecvStream = LinkedBlockingQueue<ByteArray>()
   private val txIdCounter = AtomicInteger(1 + random.nextInt(64999))
 
@@ -374,6 +380,10 @@ class DnsttSlowDnsClient(
     val (qSize, bufSize) = kcpLock.withLock { sndQueue.size to sndBuf.size }
     return "tx=${udpSentCount.get()} rx=${udpRxCount.get()} kcpRx=${kcpRxCount.get()} rcode=$lastDnsRcode rtt=${srttMs}ms rto=${rxRtoMs}ms q=$qSize buf=$bufSize"
   }
+
+  fun currentRttMs(): Int = srttMs.toInt().coerceAtLeast(1)
+
+  fun hasQueueBacklog(): Boolean = kcpLock.withLock { sndQueue.size > 4 || sndBuf.size > 16 }
 
   @Throws(IOException::class)
   fun startAndHandshake(timeoutMs: Long = 14_000L): Int {
@@ -597,13 +607,13 @@ class DnsttSlowDnsClient(
         else -> 300L
       }
 
-      val canSendData = kcpToSend != null && activeInFlight < 14
-      val canSendPoll = kcpToSend == null && now - lastPollAt >= pollIntervalMs && activeInFlight < 6
+      val canSendData = kcpToSend != null && activeInFlight < 10
+      val canSendPoll = kcpToSend == null && now - lastPollAt >= pollIntervalMs && activeInFlight < 5
 
       if (canSendData || canSendPoll) {
-        if (canSendData && now - lastDataSentAt < 2L) {
+        if (canSendData && now - lastDataSentAt < 8L) {
           try {
-            Thread.sleep(2L)
+            Thread.sleep(8L - (now - lastDataSentAt))
           } catch (_: InterruptedException) {
             break
           }
@@ -625,7 +635,7 @@ class DnsttSlowDnsClient(
       } else {
         kcpLock.withLock {
           try {
-            kcpCond.await(20L, TimeUnit.MILLISECONDS)
+            kcpCond.await(15L, TimeUnit.MILLISECONDS)
           } catch (_: InterruptedException) {
             break
           }
@@ -638,9 +648,9 @@ class DnsttSlowDnsClient(
     kcpLock.withLock {
       val out = ByteArrayOutputStream(mtu)
 
-      // 1. Emit pending ACKs first so server clears send window
+      // 1. Emit deduplicated pending ACKs first so server clears send window
       if (pendingAcks.isNotEmpty()) {
-        val acksCopy = pendingAcks.toList()
+        val acksCopy = pendingAcks.entries.map { it.key to it.value }
         pendingAcks.clear()
         for (idx in acksCopy.indices) {
           val (sn, ts) = acksCopy[idx]
@@ -649,7 +659,7 @@ class DnsttSlowDnsClient(
             out.write(seg)
           } else {
             for (rem in idx until acksCopy.size) {
-              pendingAcks.add(acksCopy[rem])
+              pendingAcks[acksCopy[rem].first] = acksCopy[rem].second
             }
             break
           }
@@ -662,29 +672,34 @@ class DnsttSlowDnsClient(
         pendingWins = false
       }
 
-      // 2. Retransmit timed-out in-flight PUSH segments FIRST so head-of-line loss recovers immediately
+      // 2. Retransmit timed-out OR fast-acked (fastack >= 2) in-flight PUSH segments FIRST
       for (entry in sndBuf.values) {
-        if (now >= entry.resendAt) {
+        val needRto = now >= entry.resendAt
+        val needFast = entry.fastack >= 2
+        if (needRto || needFast) {
           val updated = entry.seg.copy(ts = (now and 0xFFFFFFFFL).toInt(), una = rcvNxt).encode()
           if (out.size() + updated.size <= mtu || out.size() == 0) {
             out.write(updated)
+            entry.fastack = 0
             entry.xmit++
-            entry.rto = (entry.rto * 3L / 2L).coerceAtMost(3500L)
+            if (needRto) {
+              entry.rto = (entry.rto * 3L / 2L).coerceAtMost(1500L)
+            }
             entry.resendAt = now + entry.rto
             if (out.size() >= mtu - 24) break
           }
         }
       }
 
-      // 3. Move queued writes into in-flight sndBuf respecting remote window
-      val effectiveWnd = min(remoteWnd.coerceIn(16, 128), 64)
+      // 3. Move queued writes into in-flight sndBuf respecting remote window (capped at 32 for fast recovery)
+      val effectiveWnd = min(remoteWnd.coerceIn(16, 128), 32)
       while (sndQueue.isNotEmpty() && sndBuf.size < effectiveWnd) {
         val chunk = sndQueue.first()
         if (out.size() + 24 + chunk.size > mtu && out.size() > 0) break
         sndQueue.removeFirst()
         val sn = sndNxt++
         val seg = KcpSegment(convId, KcpSegment.CMD_PUSH, 0, 256, (now and 0xFFFFFFFFL).toInt(), sn, rcvNxt, chunk)
-        val initialRto = rxRtoMs.coerceIn(700L, 3000L)
+        val initialRto = rxRtoMs.coerceIn(350L, 2000L)
         sndBuf[sn] = InFlightSeg(seg, now + initialRto, initialRto)
         val encoded = seg.encode()
         if (out.size() + encoded.size <= mtu || out.size() == 0) {
@@ -702,7 +717,7 @@ class DnsttSlowDnsClient(
       val delta = kotlin.math.abs(rtt - srttMs)
       rttVarMs = (3L * rttVarMs + delta) / 4L
       srttMs = (7L * srttMs + rtt) / 8L
-      rxRtoMs = (srttMs + maxOf(200L, 4L * rttVarMs)).coerceIn(700L, 3000L)
+      rxRtoMs = (srttMs + maxOf(120L, 4L * rttVarMs)).coerceIn(350L, 2000L)
     }
   }
 
@@ -711,6 +726,8 @@ class DnsttSlowDnsClient(
     if (segments.isEmpty()) return
     val nowTs = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
     kcpLock.withLock {
+      var hasMaxAck = false
+      var maxAckSn = 0
       for (seg in segments) {
         if (seg.conv != convId) continue
         if (seg.wnd > 0) {
@@ -730,9 +747,13 @@ class DnsttSlowDnsClient(
             if (acked != null && acked.xmit == 1) {
               updateRttSample(nowTs, seg.ts)
             }
+            if (!hasMaxAck || seqBefore(maxAckSn, seg.sn)) {
+              maxAckSn = seg.sn
+              hasMaxAck = true
+            }
           }
           KcpSegment.CMD_PUSH -> {
-            pendingAcks.add(seg.sn to seg.ts)
+            pendingAcks[seg.sn] = seg.ts
             if (seg.sn == rcvNxt) {
               if (seg.data.isNotEmpty()) kcpRecvStream.offer(seg.data)
               rcvNxt++
@@ -747,6 +768,13 @@ class DnsttSlowDnsClient(
           }
           KcpSegment.CMD_WASK -> {
             pendingWins = true
+          }
+        }
+      }
+      if (hasMaxAck) {
+        for (entry in sndBuf.values) {
+          if (seqBefore(entry.seg.sn, maxAckSn)) {
+            entry.fastack++
           }
         }
       }

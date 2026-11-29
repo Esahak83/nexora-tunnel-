@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.content.pm.PackageManager
+import com.example.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -148,7 +149,7 @@ fun NexoraDrawerContent(
           fontSize = 18.sp,
         )
         Text(
-          text = "v1.0.57 • multi-protocol",
+          text = "v${BuildConfig.VERSION_NAME} • multi-protocol",
           color = colors.textMuted,
           fontSize = 12.sp,
         )

@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,11 +29,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Http
 import androidx.compose.material.icons.filled.Hub
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
@@ -50,6 +55,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Waves
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -90,6 +96,8 @@ import com.example.data.TunnelConfig
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
+import com.example.vpn.HandshakeDiagnosticResult
+import com.example.vpn.ProtocolProbeEngine
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,10 +120,9 @@ fun AddConfigScreen(
   val scope = rememberCoroutineScope()
 
   var isManualTab by remember(existingConfig) { mutableStateOf(existingConfig != null) }
-  var useOfficialServer by remember(existingConfig) { mutableStateOf(existingConfig?.useOfficialServer ?: false) }
   var selectedEngine by remember(existingConfig) {
     mutableStateOf(
-      ProtocolEngine.entries.firstOrNull { it.name == existingConfig?.protocolEngine } ?: ProtocolEngine.V2RAY
+      ProtocolEngine.entries.firstOrNull { it.name == existingConfig?.protocolEngine } ?: ProtocolEngine.SSH
     )
   }
   var configName by remember(existingConfig) { mutableStateOf(existingConfig?.name ?: "") }
@@ -172,7 +179,99 @@ fun AddConfigScreen(
   var slowDnsNameserver by remember(existingConfig) { mutableStateOf(existingConfig?.slowDnsNameserver ?: "") }
   var slowDnsPublicKey by remember(existingConfig) { mutableStateOf(existingConfig?.slowDnsPublicKey ?: "") }
   var dnsResolver by remember(existingConfig) {
-    mutableStateOf(existingConfig?.dnsResolver?.ifBlank { "1.1.1.1:53" } ?: "1.1.1.1:53")
+    mutableStateOf(existingConfig?.dnsResolver?.ifBlank { "8.8.8.8:53" } ?: "8.8.8.8:53")
+  }
+  var validationError by remember { mutableStateOf<String?>(null) }
+  var testingHandshake by remember { mutableStateOf(false) }
+  var handshakeResult by remember { mutableStateOf<HandshakeDiagnosticResult?>(null) }
+
+  fun buildNormalizedConfig(): TunnelConfig {
+    val ovpnParsed = if (selectedEngine == ProtocolEngine.OPENVPN && ovpnProfileText.isNotBlank()) {
+      ConfigSerializer.parseOvpnText(ovpnProfileText)
+    } else {
+      null
+    }
+    val effectiveHost = host.trim().replace(Regex("\\s+"), "").ifBlank { ovpnParsed?.host.orEmpty() }
+    val effectivePort = portText.toIntOrNull() ?: ovpnParsed?.port ?: when (selectedEngine) {
+      ProtocolEngine.V2RAY -> 443
+      ProtocolEngine.SSH -> 22
+      ProtocolEngine.OPENVPN -> 1194
+    }
+    val cleanNs = slowDnsNameserver.trim().replace(Regex("\\s+"), "").trimEnd('.').lowercase()
+    val cleanKey = slowDnsPublicKey.replace(Regex("[\\s:]+"), "").lowercase()
+    val cleanResolver = dnsResolver.trim().replace(Regex("\\s+"), "").let { raw ->
+      when {
+        raw.isBlank() -> "8.8.8.8:53"
+        raw.contains(":") -> raw
+        else -> "$raw:53"
+      }
+    }
+    val cleanName = configName.trim().ifBlank {
+      when {
+        tunnelOverDns && cleanNs.isNotBlank() -> "SlowDNS $cleanNs"
+        effectiveHost.isNotBlank() -> "${selectedEngine.displayName} $effectiveHost"
+        else -> "My ${selectedEngine.displayName} Server"
+      }
+    }
+    val effectiveNetwork = when {
+      selectedEngine == ProtocolEngine.OPENVPN && (useSslTls || useCustomPayload || useProxy) -> "TCP"
+      selectedEngine == ProtocolEngine.OPENVPN && ovpnParsed != null -> ovpnParsed.network
+      tunnelOverDns -> "UDP"
+      else -> network
+    }
+    val effectiveSecurity = when (selectedEngine) {
+      ProtocolEngine.V2RAY -> security
+      else -> if (useSslTls) "SSL" else "None"
+    }
+    val effectiveSubProto = when (selectedEngine) {
+      ProtocolEngine.V2RAY -> if (subProtocol == "VMESS") "VMESS" else "VLESS"
+      ProtocolEngine.OPENVPN -> "OVPN"
+      ProtocolEngine.SSH -> if (tunnelOverDns) "SLOWDNS" else "SSH"
+    }
+    val autoDescription = when {
+      tunnelOverDns -> "${selectedEngine.displayName} • SlowDNS (DNSTT)"
+      useSslTls && useCustomPayload -> "${selectedEngine.displayName} • SSL + Payload"
+      useSslTls -> "${selectedEngine.displayName} • SSL / SNI"
+      useProxy -> "${selectedEngine.displayName} • HTTP Proxy"
+      useCustomPayload -> "${selectedEngine.displayName} • HTTP Payload"
+      else -> "$effectiveSubProto • $effectiveNetwork"
+    }
+    val now = System.currentTimeMillis()
+    return TunnelConfig(
+      id = existingConfig?.id ?: UUID.randomUUID().toString(),
+      name = cleanName,
+      description = autoDescription,
+      countryCode = existingConfig?.countryCode ?: "BD",
+      countryGroup = existingConfig?.countryGroup ?: "MY CONFIGS",
+      category = existingConfig?.category ?: TunnelCategory.MY_CONFIGS.name,
+      protocolEngine = selectedEngine.name,
+      subProtocol = effectiveSubProto,
+      host = effectiveHost,
+      port = effectivePort,
+      uuid = uuid.trim(),
+      sshUsername = sshUser.trim(),
+      sshPassword = sshPass.trim(),
+      sshCompression = sshCompression,
+      ovpnProfileText = ovpnProfileText.trim(),
+      ovpnRequiresAuth = ovpnRequiresAuth,
+      network = effectiveNetwork,
+      security = effectiveSecurity,
+      sni = sni.trim(),
+      flow = flow.trim(),
+      useOfficialServer = false,
+      useCustomPayload = useCustomPayload,
+      customPayload = customPayload,
+      useProxy = useProxy,
+      proxyHost = proxyHost.trim().replace(Regex("\\s+"), ""),
+      proxyPort = proxyPortText.toIntOrNull() ?: 8080,
+      tunnelOverDns = tunnelOverDns,
+      slowDnsNameserver = cleanNs,
+      slowDnsPublicKey = cleanKey,
+      dnsResolver = cleanResolver,
+      expiresAtMillis = existingConfig?.expiresAtMillis ?: (now + 7L * 24 * 60 * 60 * 1000),
+      lastPingMs = existingConfig?.lastPingMs,
+      createdAtMillis = existingConfig?.createdAtMillis ?: now,
+    )
   }
 
   // Inline .ovpn document picker that fills the OpenVPN form directly
@@ -340,35 +439,6 @@ fun AddConfigScreen(
           Text("Pick .nxt / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
       } else {
-        // Use an official server toggle
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(
-              text = "Use an official server",
-              color = colors.textPrimary,
-              fontWeight = FontWeight.SemiBold,
-              fontSize = 15.sp,
-            )
-            Text(
-              text = "Pick a tweak type — it rides every official server supporting it (V2Ray, SSH or OpenVPN failover included).",
-              color = colors.textMuted,
-              fontSize = 11.sp,
-              lineHeight = 14.sp,
-            )
-          }
-          Switch(
-            checked = useOfficialServer,
-            onCheckedChange = { useOfficialServer = it },
-            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = colors.emerald),
-          )
-        }
-
-        Spacer(Modifier.height(14.dp))
-
         // V2Ray | SSH | OpenVPN Protocol Selector
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -665,13 +735,29 @@ fun AddConfigScreen(
               border = BorderStroke(1.dp, colors.cardBorder),
             ) {
               Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (tunnelOverDns) {
+                  Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.emeraldContainer.copy(alpha = 0.4f),
+                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+                  ) {
+                    Text(
+                      text = "SlowDNS Mode: Host/Port below are optional — SSH logs in through your SlowDNS Nameserver using Username & Password.",
+                      color = colors.emerald,
+                      fontSize = 11.sp,
+                      lineHeight = 15.sp,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                  }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                   Column(modifier = Modifier.weight(1.7f)) {
-                    Text("Host / IP", color = colors.textMuted, fontSize = 12.sp)
+                    Text(if (tunnelOverDns) "Host / IP (optional)" else "Host / IP", color = colors.textMuted, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
                     NexoraField(
                       value = host,
-                      onValueChange = { host = it },
+                      onValueChange = { host = it; validationError = null },
                       placeholder = "ssh.server.com",
                       testTag = "config_host_input",
                     )
@@ -726,6 +812,14 @@ fun AddConfigScreen(
               border = BorderStroke(1.dp, colors.cardBorder),
             ) {
               Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (tunnelOverDns) {
+                  Text(
+                    text = "SlowDNS is active below — SSL, Custom Payload, and Proxy are skipped automatically.",
+                    color = colors.amber,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                  )
+                }
                 ToggleFeatureRow(
                   icon = Icons.Filled.Lock,
                   title = "Use SSL / TLS",
@@ -1021,78 +1115,113 @@ fun AddConfigScreen(
           }
         }
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
+
+        if (validationError != null) {
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF451218),
+            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(Icons.Filled.ErrorOutline, null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(18.dp))
+              Text(validationError.orEmpty(), color = Color(0xFFFECACA), fontSize = 12.sp)
+            }
+          }
+          Spacer(Modifier.height(10.dp))
+        }
+
+        handshakeResult?.let { res ->
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = if (res.success) colors.emeraldContainer.copy(alpha = 0.45f) else Color(0xFF3F2A10),
+            border = BorderStroke(1.dp, if (res.success) colors.emerald else colors.amber),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = if (res.success) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                contentDescription = null,
+                tint = if (res.success) colors.emerald else colors.amber,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = res.summary,
+                color = colors.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+              )
+            }
+          }
+          Spacer(Modifier.height(10.dp))
+        }
+
+        OutlinedButton(
+          onClick = {
+            if (testingHandshake) return@OutlinedButton
+            val draft = buildNormalizedConfig()
+            val err = draft.validateForConnect()
+            if (err != null) {
+              validationError = err
+              handshakeResult = null
+              onShowToast(err)
+              return@OutlinedButton
+            }
+            validationError = null
+            testingHandshake = true
+            scope.launch {
+              val res = withContext(Dispatchers.IO) {
+                ProtocolProbeEngine.runConfigHandshake(draft)
+              }
+              handshakeResult = res
+              testingHandshake = false
+              onShowToast(res.summary)
+            }
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("test_config_button"),
+          shape = RoundedCornerShape(14.dp),
+          border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.6f)),
+          colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.card, contentColor = colors.emerald),
+        ) {
+          if (testingHandshake) {
+            CircularProgressIndicator(
+              modifier = Modifier.size(18.dp),
+              color = colors.emerald,
+              strokeWidth = 2.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Testing Connection...", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+          } else {
+            Icon(Icons.Filled.NetworkCheck, null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Test Connection", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+          }
+        }
+
+        Spacer(Modifier.height(10.dp))
 
         Button(
           onClick = {
-            val ovpnParsed = if (selectedEngine == ProtocolEngine.OPENVPN && ovpnProfileText.isNotBlank()) {
-              ConfigSerializer.parseOvpnText(ovpnProfileText)
-            } else {
-              null
+            val saved = buildNormalizedConfig()
+            val err = saved.validateForConnect()
+            if (err != null) {
+              validationError = err
+              onShowToast(err)
+              return@Button
             }
-            val effectiveHost = host.trim().ifBlank { ovpnParsed?.host.orEmpty() }
-            val effectivePort = portText.toIntOrNull() ?: ovpnParsed?.port ?: when (selectedEngine) {
-              ProtocolEngine.V2RAY -> 443
-              ProtocolEngine.SSH -> 22
-              ProtocolEngine.OPENVPN -> 1194
-            }
-            val cleanName = configName.trim().ifBlank {
-              when {
-                tunnelOverDns && slowDnsNameserver.isNotBlank() -> "SlowDNS ${slowDnsNameserver.trim()}"
-                effectiveHost.isNotBlank() -> "${selectedEngine.displayName} $effectiveHost"
-                else -> "My ${selectedEngine.displayName} Server"
-              }
-            }
-            val effectiveNetwork = when {
-              selectedEngine == ProtocolEngine.OPENVPN && (useSslTls || useCustomPayload || useProxy) -> "TCP"
-              selectedEngine == ProtocolEngine.OPENVPN && ovpnParsed != null -> ovpnParsed.network
-              tunnelOverDns && network == "TCP" -> "UDP"
-              else -> network
-            }
-            val effectiveSecurity = when (selectedEngine) {
-              ProtocolEngine.V2RAY -> security
-              else -> if (useSslTls) "SSL" else "None"
-            }
-            val now = System.currentTimeMillis()
-            val saved = TunnelConfig(
-              id = existingConfig?.id ?: UUID.randomUUID().toString(),
-              name = cleanName,
-              description = existingConfig?.description?.takeIf { it.isNotBlank() } ?: "$subProtocol • $effectiveNetwork",
-              countryCode = existingConfig?.countryCode ?: "BD",
-              countryGroup = existingConfig?.countryGroup ?: "MY CONFIGS",
-              category = existingConfig?.category ?: TunnelCategory.MY_CONFIGS.name,
-              protocolEngine = selectedEngine.name,
-              subProtocol = when (selectedEngine) {
-                ProtocolEngine.V2RAY -> if (subProtocol == "VMESS") "VMESS" else "VLESS"
-                ProtocolEngine.OPENVPN -> "OVPN"
-                ProtocolEngine.SSH -> "SSH"
-              },
-              host = effectiveHost,
-              port = effectivePort,
-              uuid = uuid.trim(),
-              sshUsername = sshUser.trim(),
-              sshPassword = sshPass.trim(),
-              sshCompression = sshCompression,
-              ovpnProfileText = ovpnProfileText.trim(),
-              ovpnRequiresAuth = ovpnRequiresAuth,
-              network = effectiveNetwork,
-              security = effectiveSecurity,
-              sni = sni.trim(),
-              flow = flow.trim(),
-              useOfficialServer = useOfficialServer,
-              useCustomPayload = useCustomPayload,
-              customPayload = customPayload,
-              useProxy = useProxy,
-              proxyHost = proxyHost.trim(),
-              proxyPort = proxyPortText.toIntOrNull() ?: 8080,
-              tunnelOverDns = tunnelOverDns,
-              slowDnsNameserver = slowDnsNameserver.trim(),
-              slowDnsPublicKey = slowDnsPublicKey.trim(),
-              dnsResolver = dnsResolver.trim().ifBlank { "1.1.1.1:53" },
-              expiresAtMillis = existingConfig?.expiresAtMillis ?: (now + 7L * 24 * 60 * 60 * 1000),
-              lastPingMs = existingConfig?.lastPingMs,
-              createdAtMillis = existingConfig?.createdAtMillis ?: now,
-            )
+            validationError = null
             onSaveConfig(saved)
           },
           modifier = Modifier
@@ -1113,6 +1242,7 @@ fun AddConfigScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SlowDnsSectionCard(
   subtitle: String,
@@ -1126,6 +1256,10 @@ private fun SlowDnsSectionCard(
   onDnsResolverChange: (String) -> Unit,
 ) {
   val colors = LocalNexoraColors.current
+  val clipboard = LocalClipboardManager.current
+  val cleanedKey = publicKey.replace(Regex("[\\s:]+"), "")
+  val keyValid = cleanedKey.length == 64 && cleanedKey.matches(Regex("^[0-9a-fA-F]{64}$"))
+
   SectionLabel(Icons.Filled.Dns, "SLOWDNS (DNSTT)")
   Spacer(Modifier.height(8.dp))
   Surface(
@@ -1143,19 +1277,50 @@ private fun SlowDnsSectionCard(
         onCheckedChange = onTunnelOverDnsChange,
       )
       if (tunnelOverDns) {
-        Text("Nameserver", color = colors.textMuted, fontSize = 12.sp)
+        Text("Nameserver (NS)", color = colors.textMuted, fontSize = 12.sp)
         NexoraField(
           value = nameserver,
-          onValueChange = onNameserverChange,
-          placeholder = "ns.example.com",
+          onValueChange = { onNameserverChange(it.replace(Regex("\\s+"), "")) },
+          placeholder = "ns-th2.vpnjantit.com",
           testTag = "slowdns_ns_input",
+          trailingContent = {
+            IconButton(onClick = {
+              val clip = clipboard.getText()?.text.orEmpty().trim().replace(Regex("\\s+"), "")
+              if (clip.isNotBlank()) onNameserverChange(clip)
+            }) {
+              Icon(Icons.Filled.ContentPaste, "Paste Nameserver", tint = colors.emerald, modifier = Modifier.size(18.dp))
+            }
+          },
         )
-        Text("Public Key", color = colors.textMuted, fontSize = 12.sp)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Public Key", color = colors.textMuted, fontSize = 12.sp)
+          if (cleanedKey.isNotEmpty()) {
+            Text(
+              text = if (keyValid) "64/64 hex ✓" else "${cleanedKey.length}/64 hex",
+              color = if (keyValid) colors.emerald else colors.amber,
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 11.sp,
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
+        }
         NexoraField(
           value = publicKey,
-          onValueChange = onPublicKeyChange,
-          placeholder = "hex public key",
+          onValueChange = { onPublicKeyChange(it.replace(Regex("[\\s:]+"), "")) },
+          placeholder = "64-character hex public key",
           testTag = "slowdns_key_input",
+          trailingContent = {
+            IconButton(onClick = {
+              val clip = clipboard.getText()?.text.orEmpty().replace(Regex("[\\s:]+"), "")
+              if (clip.isNotBlank()) onPublicKeyChange(clip)
+            }) {
+              Icon(Icons.Filled.ContentPaste, "Paste Public Key", tint = colors.emerald, modifier = Modifier.size(18.dp))
+            }
+          },
         )
         Text("DNS Resolver (host:port)", color = colors.textMuted, fontSize = 12.sp)
         NexoraField(
@@ -1163,8 +1328,11 @@ private fun SlowDnsSectionCard(
           onValueChange = onDnsResolverChange,
           placeholder = "8.8.8.8:53",
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          listOf("8.8.8.8:53", "8.8.4.4:53", "1.1.1.1:53").forEach { preset ->
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          listOf("8.8.8.8:53", "8.8.4.4:53", "1.1.1.1:53", "9.9.9.9:53").forEach { preset ->
             val selected = dnsResolver.trim() == preset
             Surface(
               modifier = Modifier

@@ -328,7 +328,7 @@ private fun NexoraRootApp(
               onAboutClick = {
                 scope.launch { drawerState.close() }
                 infoDialogContent = "About NEXORA TUNNEL" to
-                  "NEXORA TUNNEL v1.0.57\nMulti-Protocol DPI Bypass & SlowDNS (DNSTT) Client.\nOfficial Telegram: ${settings.telegramUrl}"
+                  "NEXORA TUNNEL v${BuildConfig.VERSION_NAME}\nMulti-Protocol DPI Bypass & SlowDNS (DNSTT) Client.\nOfficial Telegram: ${settings.telegramUrl}"
               },
               onDeveloperInfoClick = {
                 scope.launch { drawerState.close() }

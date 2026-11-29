@@ -53,6 +53,14 @@ class VpnServiceCrashGuardTest {
 
     val shortKey = valid.copy(slowDnsPublicKey = "abcd")
     assertNotNull(shortKey.validateForConnect())
+
+    val missingUser = valid.copy(sshUsername = "")
+    assertNotNull(missingUser.validateForConnect())
+
+    assertTrue(valid.displayEndpoint().contains("ns-th2.vpnjantit.com via 1.1.1.1:53"))
+
+    val missingProxyHost = valid.copy(tunnelOverDns = false, useProxy = true, proxyHost = "")
+    assertNotNull(missingProxyHost.validateForConnect())
   }
 
   @Test

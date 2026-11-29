@@ -375,16 +375,22 @@ class NexoraVpnService : VpnService() {
           serviceScope.launch {
             try {
               val measured = if (activeSsh != null && activeSsh.isConnected()) {
-                val t0 = System.currentTimeMillis()
-                val tunnelPing = runCatching {
-                  activeSsh.openTcpStream("1.1.1.1", 80).use {
-                    (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+                if (config.tunnelOverDns && activeSsh.hasSlowDnsBacklog()) {
+                  activeSsh.currentDnsttRttMs() ?: -1
+                } else {
+                  val t0 = System.currentTimeMillis()
+                  val tunnelPing = runCatching {
+                    activeSsh.openTcpStream("1.1.1.1", 80).use {
+                      (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+                    }
+                  }.getOrDefault(-1)
+                  when {
+                    tunnelPing > 0 -> tunnelPing
+                    config.tunnelOverDns -> activeSsh.currentDnsttRttMs()
+                      ?: ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
+                    else -> -1
                   }
-                }.getOrDefault(-1)
-                if (tunnelPing > 0) tunnelPing
-                else if (config.tunnelOverDns) {
-                  ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
-                } else -1
+                }
               } else if (config.tunnelOverDns) {
                 ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
               } else {

@@ -36,7 +36,7 @@ class SshTunnelEngine(
 
   private var dnsttClient: DnsttSlowDnsClient? = null
   private var session: Session? = null
-  private val slowDnsOpenLimiter = Semaphore(4)
+  private val slowDnsOpenLimiter = Semaphore(12)
   var socksServer: LocalSocks5Server? = null
     private set
 
@@ -130,6 +130,10 @@ class SshTunnelEngine(
 
   fun isConnected(): Boolean = session?.isConnected == true
 
+  fun currentDnsttRttMs(): Int? = dnsttClient?.currentRttMs()
+
+  fun hasSlowDnsBacklog(): Boolean = dnsttClient?.hasQueueBacklog() == true
+
   @Throws(IOException::class)
   override fun openTcpStream(host: String, port: Int): TunnelStream {
     val sess = session ?: throw IOException("SSH session is closed")
@@ -137,7 +141,7 @@ class SshTunnelEngine(
 
     var permitAcquired = false
     if (config.tunnelOverDns) {
-      permitAcquired = slowDnsOpenLimiter.tryAcquire(20, TimeUnit.SECONDS)
+      permitAcquired = slowDnsOpenLimiter.tryAcquire(4, TimeUnit.SECONDS)
       if (!permitAcquired) {
         throw IOException("SSH forward to $host:$port skipped: SlowDNS channel queue busy (${dnsttClient?.diagnosticsSummary() ?: ""})")
       }
@@ -152,8 +156,7 @@ class SshTunnelEngine(
       channel.setOrgPort(0)
       val inp = channel.inputStream
       val out = channel.outputStream
-      val timeoutMs = if (config.tunnelOverDns) 25_000 else 15_000
-      channel.connect(timeoutMs)
+      channel.connect(15_000)
       object : TunnelStream {
         override val input: InputStream = inp
         override val output: OutputStream = out
@@ -235,9 +238,12 @@ class SshTunnelEngine(
         val sniHost = config.sni.ifBlank { effectiveHost }.trim()
         val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
         val ssl = factory.createSocket(transportSocket, sniHost, effectivePort, true) as SSLSocket
-        val params = ssl.sslParameters
-        params.serverNames = listOf(SNIHostName(sniHost))
-        ssl.sslParameters = params
+        val isIpLiteral = sniHost.matches(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) || sniHost.contains(":")
+        if (sniHost.isNotBlank() && !isIpLiteral) {
+          val params = ssl.sslParameters
+          params.serverNames = listOf(SNIHostName(sniHost))
+          ssl.sslParameters = params
+        }
         ssl.startHandshake()
         onLog("[TLS] SNI=$sniHost (${ssl.session.protocol})", false)
         transportSocket = ssl
@@ -270,10 +276,13 @@ class SshTunnelEngine(
     private fun formatPayloadTemplate(template: String, host: String, port: Int): String {
       return template
         .replace("[host_port]", "$host:$port")
+        .replace("[ssh]", "$host:$port")
         .replace("[host]", host)
         .replace("[port]", port.toString())
         .replace("[protocol]", "HTTP/1.1")
+        .replace("[ua]", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36")
         .replace("[crlf]", "\r\n")
+        .replace("[lfcr]", "\n\r")
         .replace("[cr]", "\r")
         .replace("[lf]", "\n")
     }
@@ -284,7 +293,7 @@ class SshTunnelEngine(
       inp: PushbackInputStream,
       requireHttp200: Boolean,
     ) {
-      val segments = payload.split("[split]")
+      val segments = payload.replace("[delay_split]", "[split]").split("[split]")
       for (seg in segments) {
         if (seg.isNotEmpty()) {
           out.write(seg.toByteArray(Charsets.UTF_8))

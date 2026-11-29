@@ -64,23 +64,34 @@ data class TunnelConfig(
   fun validateForConnect(): String? {
     if (isExpired()) return "Selected configuration has expired"
     if (tunnelOverDns) {
-      val ns = slowDnsNameserver.trim()
+      val ns = slowDnsNameserver.trim().trimEnd('.')
       if (ns.isBlank() || !ns.contains(".")) {
         return "Invalid SlowDNS Nameserver (NS)"
       }
-      val key = slowDnsPublicKey.trim().replace(" ", "")
+      val key = slowDnsPublicKey.replace(Regex("[\\s:]+"), "")
       if (key.length != 64 || !key.matches(Regex("^[0-9a-fA-F]{64}$"))) {
         return "SlowDNS Public Key must be 64 hex characters"
       }
-      val resolverIp = dnsResolver.trim().substringBefore(":")
+      val rawResolver = dnsResolver.trim()
+      val resolverIp = rawResolver.substringBefore(":").trim()
       if (resolverIp.isBlank()) {
         return "DNS Resolver is required for SlowDNS"
       }
+      if (rawResolver.contains(":")) {
+        val rPort = rawResolver.substringAfter(":").trim().toIntOrNull()
+        if (rPort == null || rPort !in 1..65535) {
+          return "DNS Resolver port must be 1–65535"
+        }
+      }
+    }
+    if (!tunnelOverDns && useProxy) {
+      if (proxyHost.trim().isBlank()) return "Proxy IP / Host is required"
+      if (proxyPort !in 1..65535) return "Proxy Port must be 1–65535"
     }
     return when (protocolEngine) {
       ProtocolEngine.V2RAY.name -> {
         when {
-          !tunnelOverDns && host.isBlank() -> "V2Ray Server Address is required"
+          !tunnelOverDns && host.trim().isBlank() -> "V2Ray Server Address is required"
           !tunnelOverDns && port !in 1..65535 -> "V2Ray Port must be 1–65535"
           uuid.trim().length < 8 -> "Valid V2Ray UUID is required"
           else -> null
@@ -89,16 +100,16 @@ data class TunnelConfig(
       ProtocolEngine.OPENVPN.name -> {
         val hasProfileRemote = ovpnProfileText.contains("remote ", ignoreCase = true)
         when {
-          !hasProfileRemote && host.isBlank() -> "Valid .ovpn profile or remote host is required"
-          ovpnRequiresAuth && sshUsername.isBlank() -> "OpenVPN username is required"
+          !hasProfileRemote && !tunnelOverDns && host.trim().isBlank() -> "Valid .ovpn profile or remote host is required"
+          ovpnRequiresAuth && sshUsername.trim().isBlank() -> "OpenVPN username is required"
           else -> null
         }
       }
       else -> {
         when {
-          !tunnelOverDns && host.isBlank() -> "SSH Host / IP is required"
+          !tunnelOverDns && host.trim().isBlank() -> "SSH Host / IP is required"
           !tunnelOverDns && port !in 1..65535 -> "SSH Port must be 1–65535"
-          !tunnelOverDns && sshUsername.isBlank() -> "SSH Username is required"
+          sshUsername.trim().isBlank() -> "SSH Username is required"
           else -> null
         }
       }
@@ -106,7 +117,12 @@ data class TunnelConfig(
   }
 
   fun displayEndpoint(): String {
-    val effectiveHost = host.ifBlank { slowDnsNameserver }.ifBlank { "not configured" }
+    if (tunnelOverDns) {
+      val ns = slowDnsNameserver.ifBlank { host }.ifBlank { "not configured" }
+      val res = dnsResolver.ifBlank { "8.8.8.8:53" }
+      return "$ns via $res"
+    }
+    val effectiveHost = host.ifBlank { "not configured" }
     return "$effectiveHost:$port"
   }
 
@@ -199,7 +215,7 @@ data class LogEntry(
 )
 
 data class DeviceSessionInfo(
-  val appLabel: String = "NEXORA TUNNEL v1.0.57",
+  val appLabel: String = "NEXORA TUNNEL v${com.example.BuildConfig.VERSION_NAME}",
   val systemInfo: String = "",
   val localIps: String = "Detecting...",
   val publicIp: String = "--",

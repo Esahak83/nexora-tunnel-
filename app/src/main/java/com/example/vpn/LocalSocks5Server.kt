@@ -294,6 +294,20 @@ class LocalSocks5Server(
 
     bytesOut.addAndGet(payload.size.toLong())
     val cacheKey = extractDnsQuestionKey(payload)
+    // Our TUN interface is IPv4-only; reply immediately with empty NOERROR for AAAA (qtype=28)
+    // so Android skips IPv6 DNS round-trips and cuts SlowDNS DNS channel load in half.
+    if (cacheKey != null && cacheKey.endsWith(":28:1") && payload.size >= 12) {
+      val emptyResp = buildEmptyNoErrorDnsReply(payload)
+      val outPacket = ByteArray(addrHeaderEnd + emptyResp.size)
+      System.arraycopy(packet, 0, outPacket, 0, addrHeaderEnd)
+      outPacket[0] = 0
+      outPacket[1] = 0
+      outPacket[2] = 0
+      System.arraycopy(emptyResp, 0, outPacket, addrHeaderEnd, emptyResp.size)
+      runCatching { udpSocket.send(DatagramPacket(outPacket, outPacket.size, clientAddr)) }
+      bytesIn.addAndGet(emptyResp.size.toLong())
+      return
+    }
     val nowMs = System.currentTimeMillis()
     if (cacheKey != null) {
       val cached = dnsCache[cacheKey]
@@ -383,6 +397,32 @@ class LocalSocks5Server(
     val qType = ((dnsPayload[pos].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 1].toInt() and 0xFF)
     val qClass = ((dnsPayload[pos + 2].toInt() and 0xFF) shl 8) or (dnsPayload[pos + 3].toInt() and 0xFF)
     return "$name:$qType:$qClass"
+  }
+
+  private fun buildEmptyNoErrorDnsReply(query: ByteArray): ByteArray {
+    var pos = 12
+    var hops = 0
+    while (pos < query.size && hops++ < 64) {
+      val len = query[pos].toInt() and 0xFF
+      pos++
+      if (len == 0) break
+      if ((len and 0xC0) != 0 || pos + len > query.size) {
+        pos = query.size
+        break
+      }
+      pos += len
+    }
+    val qEnd = if (pos + 4 <= query.size) pos + 4 else query.size
+    val resp = query.copyOfRange(0, qEnd)
+    if (resp.size >= 12) {
+      resp[2] = 0x81.toByte() // QR=1, RD=1
+      resp[3] = 0x80.toByte() // RA=1, RCODE=0
+      resp[4] = 0; resp[5] = if (qEnd > 12) 1 else 0 // QDCOUNT
+      resp[6] = 0; resp[7] = 0 // ANCOUNT
+      resp[8] = 0; resp[9] = 0 // NSCOUNT
+      resp[10] = 0; resp[11] = 0 // ARCOUNT
+    }
+    return resp
   }
 
   private fun pipeBytes(src: InputStream, dst: OutputStream, counter: AtomicLong) {
