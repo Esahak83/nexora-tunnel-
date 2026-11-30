@@ -110,6 +110,7 @@ class NexoraVpnService : VpnService() {
         elapsedSeconds = 0L,
         downloadBps = 0L,
         uploadBps = 0L,
+        socksPort = 0,
         latencyMs = null,
         errorMessage = errorMsg,
       )
@@ -160,6 +161,7 @@ class NexoraVpnService : VpnService() {
           uploadBps = 0L,
           totalBytesIn = 0L,
           totalBytesOut = 0L,
+          socksPort = 0,
           latencyMs = null,
           latencyHistory = emptyList(),
           errorMessage = null,
@@ -172,7 +174,8 @@ class NexoraVpnService : VpnService() {
       )
 
       val logSink: (String, Boolean) -> Unit = { msg, isErr ->
-        TunnelEngineState.appendLog(msg, isError = isErr)
+        val isConnectPhaseHighlight = !isErr && !msg.contains("Session ended", ignoreCase = true)
+        TunnelEngineState.appendLog(msg, isError = isErr, isHighlight = isConnectPhaseHighlight)
       }
 
       val primaryDns = settings.dnsServers.split(",")
@@ -252,6 +255,7 @@ class NexoraVpnService : VpnService() {
       TunnelEngineState.update {
         it.copy(
           status = ConnectionStatus.CONNECTED,
+          socksPort = socksPort,
           latencyMs = initialLatency,
           latencyHistory = listOf(initialLatency),
           errorMessage = null,
@@ -508,10 +512,11 @@ class NexoraVpnService : VpnService() {
         elapsedSeconds = 0L,
         downloadBps = 0L,
         uploadBps = 0L,
+        socksPort = 0,
         latencyMs = null,
       )
     }
-    TunnelEngineState.appendLog(reason)
+    TunnelEngineState.appendLog(reason, isHighlight = true)
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
     runCatching { stopSelf() }
   }

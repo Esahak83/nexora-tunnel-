@@ -133,6 +133,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         _showAnnouncement.value = true
       }
     }
+    _deviceInfo.value = repository.getLocalDeviceSnapshot()
     viewModelScope.launch {
       refreshDeviceInfo()
     }
@@ -144,13 +145,23 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
           showToast(err)
           TunnelEngineState.update { it.copy(errorMessage = null) }
         }
-        if (rt.status == ConnectionStatus.CONNECTED && prevStatus != ConnectionStatus.CONNECTED && _deviceInfo.value.publicIp == "--") {
+        if (rt.status == ConnectionStatus.CONNECTED && prevStatus != ConnectionStatus.CONNECTED) {
           launch {
-            delay(2500L)
+            delay(800L)
             if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
-              refreshDeviceInfo()
+              val activePort = runtimeState.value.socksPort
+              val info = repository.getDeviceSessionInfo(activePort)
+              _deviceInfo.value = info
+              if (info.publicIp == "--" && runtimeState.value.status == ConnectionStatus.CONNECTED) {
+                delay(2500L)
+                if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+                  _deviceInfo.value = repository.getDeviceSessionInfo(runtimeState.value.socksPort)
+                }
+              }
             }
           }
+        } else if (rt.status == ConnectionStatus.DISCONNECTED && prevStatus == ConnectionStatus.CONNECTED) {
+          _deviceInfo.value = repository.getLocalDeviceSnapshot()
         }
         prevStatus = rt.status
       }
@@ -407,8 +418,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun refreshDeviceInfo() {
+    _deviceInfo.value = repository.getLocalDeviceSnapshot(_deviceInfo.value)
     viewModelScope.launch {
-      _deviceInfo.value = repository.getDeviceSessionInfo()
+      val activePort = runtimeState.value.socksPort
+      _deviceInfo.value = repository.getDeviceSessionInfo(activePort)
     }
   }
 

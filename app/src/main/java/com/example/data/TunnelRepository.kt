@@ -4,13 +4,22 @@ import android.content.Context
 import android.os.Build
 import com.example.BuildConfig
 import com.example.vpn.ProtocolProbeEngine
+import com.example.vpn.TunnelEngineState
+import java.io.DataInputStream
+import java.io.IOException
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
+import java.net.SocketAddress
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -246,17 +255,26 @@ class TunnelRepository(
   }
 
   suspend fun runSpeedTest(): Pair<Int, String> = withContext(Dispatchers.IO) {
-    val ping = ProtocolProbeEngine.measureTcpLatency("1.1.1.1", 443, timeoutMs = 4000)
-      .takeIf { it > 0 }
-      ?: com.example.vpn.TunnelEngineState.state.value.latencyMs
-      ?: -1
+    val activeSocksPort = TunnelEngineState.state.value.socksPort
+    val ping = if (activeSocksPort > 0) {
+      measureHostViaSocks5("1.1.1.1", 443, activeSocksPort, timeoutMs = 6000)
+        .takeIf { it > 0 }
+        ?: TunnelEngineState.state.value.latencyMs
+        ?: -1
+    } else {
+      ProtocolProbeEngine.measureTcpLatency("1.1.1.1", 443, timeoutMs = 4000)
+        .takeIf { it > 0 }
+        ?: TunnelEngineState.state.value.latencyMs
+        ?: -1
+    }
     val start = System.currentTimeMillis()
     var bytes = 0L
     try {
-      val speedClient = httpClient.newBuilder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+      val speedClient = buildTunnelAwareClient(
+        socksPort = activeSocksPort,
+        connectSec = 14,
+        readSec = 25,
+      )
       val req = Request.Builder().url("https://speed.cloudflare.com/__down?bytes=100000").get().build()
       speedClient.newCall(req).execute().use { resp ->
         bytes = resp.body?.bytes()?.size?.toLong() ?: 0L
@@ -269,16 +287,29 @@ class TunnelRepository(
     ping to label
   }
 
-  suspend fun getDeviceSessionInfo(): DeviceSessionInfo = withContext(Dispatchers.IO) {
+  fun getLocalDeviceSnapshot(previous: DeviceSessionInfo = DeviceSessionInfo()): DeviceSessionInfo {
+    val localIps = collectLocalIps()
+    return previous.copy(
+      appLabel = "NEXORA TUNNEL v${BuildConfig.VERSION_NAME}",
+      systemInfo = "android ${Build.MODEL} (${Build.VERSION.RELEASE})",
+      localIps = localIps,
+    )
+  }
+
+  suspend fun getDeviceSessionInfo(
+    socksPort: Int = TunnelEngineState.state.value.socksPort,
+  ): DeviceSessionInfo = withContext(Dispatchers.IO) {
     val localIps = collectLocalIps()
     var publicIp = "--"
     var location = "--"
     var isp = "--"
 
-    val infoClient = httpClient.newBuilder()
-      .connectTimeout(15, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
-      .build()
+    val timeoutSec = if (socksPort > 0) 12L else 5L
+    val infoClient = buildTunnelAwareClient(
+      socksPort = socksPort,
+      connectSec = timeoutSec,
+      readSec = timeoutSec,
+    )
 
     try {
       val req = Request.Builder().url("https://ipwho.is/").get().build()
@@ -308,7 +339,8 @@ class TunnelRepository(
             val city = json.optString("city", "")
             val country = json.optString("country", "")
             location = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "--" }
-            isp = json.optString("org", "--").ifBlank { "--" }
+            val rawOrg = json.optString("org", "--").replaceFirst(Regex("^AS\\d+\\s+"), "")
+            isp = rawOrg.ifBlank { "--" }
           }
         }
       } catch (_: Exception) {
@@ -325,6 +357,22 @@ class TunnelRepository(
     )
   }
 
+  internal fun buildTunnelAwareClient(socksPort: Int, connectSec: Long, readSec: Long): OkHttpClient =
+    Companion.buildTunnelAwareClient(socksPort, connectSec, readSec, httpClient)
+
+  private fun measureHostViaSocks5(host: String, port: Int, socksPort: Int, timeoutMs: Int): Int {
+    val sock = Socks5TunnelSocket(socksPort)
+    return try {
+      val t0 = System.currentTimeMillis()
+      sock.connect(InetSocketAddress.createUnresolved(host, port), timeoutMs)
+      (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+    } catch (_: Exception) {
+      -1
+    } finally {
+      runCatching { sock.close() }
+    }
+  }
+
   suspend fun exportAllAsJson(): String {
     val configs = configDao.getAllConfigsOnce()
     val settings = settingsFlow.first()
@@ -333,7 +381,8 @@ class TunnelRepository(
 
   private fun collectLocalIps(): String {
     return try {
-      val list = mutableListOf<String>()
+      val physical = mutableListOf<String>()
+      val tun = mutableListOf<String>()
       val interfaces = NetworkInterface.getNetworkInterfaces()
       while (interfaces.hasMoreElements()) {
         val intf = interfaces.nextElement()
@@ -342,13 +391,126 @@ class TunnelRepository(
         while (addrs.hasMoreElements()) {
           val addr = addrs.nextElement()
           if (addr is Inet4Address) {
-            list += "${addr.hostAddress} (${intf.name})"
+            val label = "${addr.hostAddress} (${intf.name})"
+            if (intf.name.startsWith("tun", ignoreCase = true)) tun += label else physical += label
           }
         }
       }
+      val list = physical.ifEmpty { tun }
       if (list.isEmpty()) "No active interface" else list.joinToString("\n")
     } catch (_: Exception) {
       "Unavailable"
+    }
+  }
+
+  companion object {
+    internal fun buildTunnelAwareClient(
+      socksPort: Int,
+      connectSec: Long,
+      readSec: Long,
+      baseClient: OkHttpClient = OkHttpClient(),
+    ): OkHttpClient {
+      val builder = baseClient.newBuilder()
+        .connectTimeout(connectSec, TimeUnit.SECONDS)
+        .readTimeout(readSec, TimeUnit.SECONDS)
+      if (socksPort > 0) {
+        builder.dns(object : Dns {
+          override fun lookup(hostname: String): List<InetAddress> =
+            listOf(InetAddress.getByAddress(hostname, byteArrayOf(10, 0, 0, 99)))
+        })
+        builder.socketFactory(Socks5SocketFactory(socksPort))
+      }
+      return builder.build()
+    }
+  }
+
+  private class Socks5SocketFactory(private val socksPort: Int) : SocketFactory() {
+    override fun createSocket(): Socket = Socks5TunnelSocket(socksPort)
+
+    override fun createSocket(host: String, port: Int): Socket {
+      return Socks5TunnelSocket(socksPort).apply {
+        connect(InetSocketAddress.createUnresolved(host, port), 12_000)
+      }
+    }
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress?, localPort: Int): Socket {
+      return createSocket(host, port)
+    }
+
+    override fun createSocket(address: InetAddress, port: Int): Socket {
+      return Socks5TunnelSocket(socksPort).apply {
+        connect(InetSocketAddress(address, port), 12_000)
+      }
+    }
+
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress?, localPort: Int): Socket {
+      return createSocket(address, port)
+    }
+  }
+
+  private class Socks5TunnelSocket(private val socksPort: Int) : Socket() {
+    override fun connect(endpoint: SocketAddress) {
+      connect(endpoint, 12_000)
+    }
+
+    override fun connect(endpoint: SocketAddress, timeout: Int) {
+      val isa = endpoint as? InetSocketAddress
+        ?: throw IOException("Unsupported SocketAddress: $endpoint")
+      val targetHost = isa.hostString?.takeIf { it.isNotBlank() }
+        ?: isa.address?.hostName?.takeIf { it.isNotBlank() }
+        ?: isa.address?.hostAddress
+        ?: throw IOException("Missing target host")
+      val targetPort = isa.port
+      val effectiveTimeout = if (timeout > 0) timeout else 12_000
+
+      super.connect(InetSocketAddress("127.0.0.1", socksPort), effectiveTimeout)
+      val savedTimeout = runCatching { soTimeout }.getOrDefault(0)
+      try {
+        soTimeout = effectiveTimeout.coerceAtLeast(8_000)
+        val out = getOutputStream()
+        val inp = DataInputStream(getInputStream())
+
+        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        out.flush()
+        val greet = ByteArray(2)
+        inp.readFully(greet)
+        if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) {
+          throw IOException("SOCKS5 greeting rejected")
+        }
+
+        val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
+        if (hostBytes.isEmpty() || hostBytes.size > 255) {
+          throw IOException("Invalid SOCKS5 hostname: $targetHost")
+        }
+        val req = ByteArray(4 + 1 + hostBytes.size + 2)
+        req[0] = 0x05
+        req[1] = 0x01
+        req[2] = 0x00
+        req[3] = 0x03
+        req[4] = hostBytes.size.toByte()
+        System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+        req[5 + hostBytes.size] = ((targetPort ushr 8) and 0xFF).toByte()
+        req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+        out.write(req)
+        out.flush()
+
+        val hdr = ByteArray(4)
+        inp.readFully(hdr)
+        if (hdr[0] != 0x05.toByte() || hdr[1] != 0x00.toByte()) {
+          throw IOException("SOCKS5 CONNECT failed (rep=${hdr[1].toInt() and 0xFF})")
+        }
+        when (hdr[3].toInt() and 0xFF) {
+          0x01 -> inp.readFully(ByteArray(6))
+          0x03 -> {
+            val len = inp.readUnsignedByte()
+            inp.readFully(ByteArray(len + 2))
+          }
+          0x04 -> inp.readFully(ByteArray(18))
+          else -> throw IOException("Unsupported SOCKS5 ATYP=${hdr[3].toInt() and 0xFF}")
+        }
+      } finally {
+        runCatching { soTimeout = savedTimeout }
+      }
     }
   }
 }

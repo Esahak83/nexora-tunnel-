@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -208,9 +209,17 @@ fun LogsScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
               Icon(
-                imageVector = if (entry.isError) Icons.Filled.ErrorOutline else Icons.Filled.CheckCircle,
+                imageVector = when {
+                  entry.isError -> Icons.Filled.ErrorOutline
+                  entry.isHighlight -> Icons.Filled.CheckCircle
+                  else -> Icons.AutoMirrored.Filled.KeyboardArrowRight
+                },
                 contentDescription = null,
-                tint = if (entry.isError) colors.crimson else colors.emerald,
+                tint = when {
+                  entry.isError -> colors.crimson
+                  entry.isHighlight -> colors.emerald
+                  else -> colors.textMuted
+                },
                 modifier = Modifier
                   .padding(top = 2.dp)
                   .size(14.dp),
@@ -220,7 +229,7 @@ fun LogsScreen(
                 color = when {
                   entry.isError -> colors.crimson
                   entry.isHighlight -> colors.emerald
-                  else -> colors.emerald.copy(alpha = 0.85f)
+                  else -> colors.textPrimary
                 },
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 12.sp,

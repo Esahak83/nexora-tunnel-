@@ -36,7 +36,7 @@ class SshTunnelEngine(
 
   private var dnsttClient: DnsttSlowDnsClient? = null
   private var session: Session? = null
-  private val slowDnsOpenLimiter = Semaphore(20)
+  private val slowDnsOpenLimiter = Semaphore(32)
   var socksServer: LocalSocks5Server? = null
     private set
 
@@ -141,7 +141,7 @@ class SshTunnelEngine(
 
     var permitAcquired = false
     if (config.tunnelOverDns) {
-      permitAcquired = slowDnsOpenLimiter.tryAcquire(8, TimeUnit.SECONDS)
+      permitAcquired = slowDnsOpenLimiter.tryAcquire(12, TimeUnit.SECONDS)
       if (!permitAcquired) {
         throw IOException("SSH forward to $host:$port skipped: SlowDNS channel queue busy (${dnsttClient?.diagnosticsSummary() ?: ""})")
       }
@@ -156,7 +156,7 @@ class SshTunnelEngine(
       channel.setOrgPort(0)
       val inp = channel.inputStream
       val out = channel.outputStream
-      channel.connect(if (config.tunnelOverDns) 18_000 else 15_000)
+      channel.connect(if (config.tunnelOverDns) 22_000 else 15_000)
       object : TunnelStream {
         override val input: InputStream = inp
         override val output: OutputStream = out

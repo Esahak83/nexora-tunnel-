@@ -20,6 +20,7 @@ data class TunnelRuntimeState(
   val uploadBps: Long = 0L,
   val totalBytesIn: Long = 0L,
   val totalBytesOut: Long = 0L,
+  val socksPort: Int = 0,
   val latencyMs: Int? = null,
   val latencyHistory: List<Int> = emptyList(),
   val logs: List<LogEntry> = listOf(

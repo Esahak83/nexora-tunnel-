@@ -300,9 +300,12 @@ class LocalSocks5Server(
 
     bytesOut.addAndGet(payload.size.toLong())
     val cacheKey = extractDnsQuestionKey(payload)
-    // Our TUN interface is IPv4-only; reply immediately with empty NOERROR for AAAA (qtype=28)
-    // so Android skips IPv6 DNS round-trips and cuts SlowDNS DNS channel load in half.
-    if (cacheKey != null && cacheKey.endsWith(":28:1") && payload.size >= 12) {
+    // Our TUN interface is IPv4-only and SlowDNS tunnels TCP TLS reliably; reply immediately
+    // with empty NOERROR for AAAA (28), SVCB (64), and HTTPS (65) so YouTube/TikTok/Cronet
+    // skip IPv6 & HTTP/3 QUIC discovery round-trips and use fast TCP TLS immediately.
+    if (cacheKey != null && payload.size >= 12 &&
+      (cacheKey.endsWith(":28:1") || cacheKey.endsWith(":64:1") || cacheKey.endsWith(":65:1"))
+    ) {
       val emptyResp = buildEmptyNoErrorDnsReply(payload)
       val outPacket = ByteArray(addrHeaderEnd + emptyResp.size)
       System.arraycopy(packet, 0, outPacket, 0, addrHeaderEnd)
@@ -391,9 +394,10 @@ class LocalSocks5Server(
         val flags = ((respPayload[2].toInt() and 0xFF) shl 8) or (respPayload[3].toInt() and 0xFF)
         val rcode = flags and 0x0F
         val anCount = ((respPayload[6].toInt() and 0xFF) shl 8) or (respPayload[7].toInt() and 0xFF)
-        if (rcode == 0 && anCount > 0) {
+        if ((rcode == 0 && anCount > 0) || rcode == 0 || rcode == 3) {
           if (dnsCache.size > 512) dnsCache.clear()
-          dnsCache[cacheKey] = CachedDnsEntry(respPayload.copyOf(), System.currentTimeMillis() + 120_000L)
+          val ttlMs = if (rcode == 0 && anCount > 0) 120_000L else 20_000L
+          dnsCache[cacheKey] = CachedDnsEntry(respPayload.copyOf(), System.currentTimeMillis() + ttlMs)
         }
       }
 
@@ -465,7 +469,7 @@ class LocalSocks5Server(
   }
 
   private fun pipeBytes(src: InputStream, dst: OutputStream, counter: AtomicLong) {
-    val buffer = ByteArray(16384)
+    val buffer = ByteArray(32768)
     try {
       while (running.get()) {
         val n = src.read(buffer)

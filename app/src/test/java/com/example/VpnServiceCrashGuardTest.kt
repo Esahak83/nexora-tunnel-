@@ -424,6 +424,110 @@ class VpnServiceCrashGuardTest {
     }
   }
 
+  @Test
+  fun localSocks5FastRepliesType65AndRoutesOkHttpThroughSocks5() {
+    val tcpOpenedHosts = java.util.Collections.synchronizedList(mutableListOf<String>())
+    val httpServer = ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+    val stopHttp = java.util.concurrent.atomic.AtomicBoolean(false)
+    val httpThread = Thread {
+      while (!stopHttp.get() && !httpServer.isClosed) {
+        try {
+          httpServer.accept().use { s ->
+            val reader = s.getInputStream().bufferedReader()
+            while (true) {
+              val line = reader.readLine() ?: break
+              if (line.isEmpty()) break
+            }
+            val body = "{\"ok\":true}".toByteArray()
+            val resp = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray()
+            s.getOutputStream().write(resp)
+            s.getOutputStream().write(body)
+            s.getOutputStream().flush()
+          }
+        } catch (_: Exception) {
+          if (stopHttp.get()) break
+        }
+      }
+    }.apply { isDaemon = true; start() }
+
+    val localDialer = object : com.example.vpn.TunnelDialer {
+      override fun openTcpStream(host: String, port: Int): com.example.vpn.TunnelStream {
+        tcpOpenedHosts += "$host:$port"
+        val sock = java.net.Socket("127.0.0.1", httpServer.localPort)
+        val inp = sock.getInputStream()
+        val out = sock.getOutputStream()
+        return object : com.example.vpn.TunnelStream {
+          override val input = inp
+          override val output = out
+          override fun close() { runCatching { sock.close() } }
+        }
+      }
+    }
+
+    val socks = com.example.vpn.LocalSocks5Server(dialer = localDialer)
+    val socksPort = socks.start(0)
+    try {
+      // 1. Test UDP ASSOCIATE fast-reply for DNS TYPE 65 (HTTPS) without hitting dialer
+      java.net.Socket("127.0.0.1", socksPort).use { ctrl ->
+        ctrl.soTimeout = 3000
+        val out = ctrl.getOutputStream()
+        val inp = java.io.DataInputStream(ctrl.getInputStream())
+        out.write(byteArrayOf(0x05, 0x01, 0x00))
+        out.flush()
+        val g = ByteArray(2); inp.readFully(g)
+        out.write(byteArrayOf(0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0))
+        out.flush()
+        val rep = ByteArray(10); inp.readFully(rep)
+        assertEquals(0x00, rep[1].toInt())
+        val udpPort = ((rep[8].toInt() and 0xFF) shl 8) or (rep[9].toInt() and 0xFF)
+
+        val dnsQuery = java.io.ByteArrayOutputStream().apply {
+          write(0x33); write(0x44) // ID
+          write(0x01); write(0x00) // RD=1
+          write(0); write(1) // QD=1
+          write(0); write(0); write(0); write(0); write(0); write(0)
+          write(7); write("youtube".toByteArray())
+          write(3); write("com".toByteArray())
+          write(0)
+          write(0); write(65) // QTYPE=65 (HTTPS)
+          write(0); write(1) // QCLASS=IN
+        }.toByteArray()
+
+        val socksUdpReq = java.io.ByteArrayOutputStream().apply {
+          write(byteArrayOf(0, 0, 0, 0x01, 8, 8, 8, 8, 0, 53))
+          write(dnsQuery)
+        }.toByteArray()
+
+        java.net.DatagramSocket().use { udpClient ->
+          udpClient.soTimeout = 3000
+          udpClient.send(java.net.DatagramPacket(socksUdpReq, socksUdpReq.size, java.net.InetAddress.getByName("127.0.0.1"), udpPort))
+          val rx = ByteArray(1024)
+          val rxPkt = java.net.DatagramPacket(rx, rx.size)
+          udpClient.receive(rxPkt)
+          val dnsRespOff = 10
+          assertEquals(0x33, rx[dnsRespOff].toInt() and 0xFF)
+          assertEquals(0x44, rx[dnsRespOff + 1].toInt() and 0xFF)
+          assertEquals(0, rx[dnsRespOff + 7].toInt() and 0xFF) // ANCOUNT=0 NOERROR
+        }
+      }
+      assertTrue("TYPE 65 must not open TCP dialer stream", tcpOpenedHosts.isEmpty())
+
+      // 2. Test OkHttp tunnel-aware client sends ATYP=0x03 domain via SOCKS5
+      val client = com.example.data.TunnelRepository.buildTunnelAwareClient(socksPort = socksPort, connectSec = 5, readSec = 5)
+      val req = okhttp3.Request.Builder().url("http://ipwho.example:${httpServer.localPort}/").get().build()
+      client.newCall(req).execute().use { resp ->
+        assertTrue(resp.isSuccessful)
+        assertEquals("{\"ok\":true}", resp.body?.string())
+      }
+      assertTrue(tcpOpenedHosts.any { it.startsWith("ipwho.example:") })
+    } finally {
+      stopHttp.set(true)
+      socks.close()
+      runCatching { httpServer.close() }
+      httpThread.join(1000)
+    }
+  }
+
   private fun decodeDnsttQueryPayload(dnsPacket: ByteArray): ByteArray? {
     val alphabet = "abcdefghijklmnopqrstuvwxyz234567"
     var pos = 12
