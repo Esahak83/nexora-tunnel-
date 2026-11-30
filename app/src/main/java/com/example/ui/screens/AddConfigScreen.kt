@@ -269,7 +269,7 @@ fun AddConfigScreen(
       slowDnsPublicKey = cleanKey,
       dnsResolver = cleanResolver,
       expiresAtMillis = existingConfig?.expiresAtMillis ?: (now + 7L * 24 * 60 * 60 * 1000),
-      lastPingMs = existingConfig?.lastPingMs,
+      lastPingMs = handshakeResult?.latencyMs?.takeIf { it > 0 } ?: existingConfig?.lastPingMs,
       createdAtMillis = existingConfig?.createdAtMillis ?: now,
     )
   }

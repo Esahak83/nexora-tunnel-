@@ -246,12 +246,19 @@ class TunnelRepository(
   }
 
   suspend fun runSpeedTest(): Pair<Int, String> = withContext(Dispatchers.IO) {
-    val ping = ProtocolProbeEngine.measureTcpLatency("1.1.1.1", 443)
+    val ping = ProtocolProbeEngine.measureTcpLatency("1.1.1.1", 443, timeoutMs = 4000)
+      .takeIf { it > 0 }
+      ?: com.example.vpn.TunnelEngineState.state.value.latencyMs
+      ?: -1
     val start = System.currentTimeMillis()
     var bytes = 0L
     try {
-      val req = Request.Builder().url("https://speed.cloudflare.com/__down?bytes=250000").get().build()
-      httpClient.newCall(req).execute().use { resp ->
+      val speedClient = httpClient.newBuilder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+      val req = Request.Builder().url("https://speed.cloudflare.com/__down?bytes=100000").get().build()
+      speedClient.newCall(req).execute().use { resp ->
         bytes = resp.body?.bytes()?.size?.toLong() ?: 0L
       }
     } catch (_: Exception) {

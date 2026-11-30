@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.vpn.DnsttSlowDnsClient
 import com.example.vpn.DnsttWireCodec
 import com.example.vpn.KcpSegment
 import com.southernstorm.noise.protocol.HandshakeState
@@ -7,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,5 +101,44 @@ class DnsttWireCodecTest {
     val len = hs.writeMessage(out, 0, ByteArray(0), 0, 0)
     assertTrue(len >= 48) // 32B ephemeral pubkey + 16B MAC
     hs.destroy()
+  }
+
+  @Test
+  fun kcpPushNotStarvedByInOrderAcksAndSendsUna() {
+    val dummyKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    val client = DnsttSlowDnsClient("8.8.8.8:53", "ns-th2.vpnjantit.com", dummyKey, null)
+    val baseNow = 10_000L
+    // Prime lastAckSentAt via idle in-order receive + flush
+    val push0 = KcpSegment(client.convId, KcpSegment.CMD_PUSH, 0, 128, 100, 0, 0, "a".toByteArray()).encode()
+    client.processIncomingKcp(push0)
+    val ackPkt = client.buildNextKcpPacket(baseNow)
+    assertNotNull(ackPkt)
+    val ackSegs = KcpSegment.decodeAll(ackPkt!!)
+    assertEquals(1, ackSegs.size)
+    assertEquals(KcpSegment.CMD_ACK, ackSegs[0].cmd)
+    assertEquals(1, ackSegs[0].una)
+
+    // Now simulate incoming burst PLUS queued full-MTU upstream payload within 160ms
+    val push1 = KcpSegment(client.convId, KcpSegment.CMD_PUSH, 0, 128, 110, 1, 0, "b".toByteArray()).encode()
+    val push2 = KcpSegment(client.convId, KcpSegment.CMD_PUSH, 0, 128, 120, 2, 0, "c".toByteArray()).encode()
+    client.processIncomingKcp(push1 + push2)
+    client.enqueueKcpBytes(ByteArray(300) { 0x42 })
+
+    // Next packet MUST send CMD_PUSH carrying una = 3 rather than wasting a slot on standalone CMD_ACK
+    val dataPkt = client.buildNextKcpPacket(baseNow + 20L)
+    assertNotNull(dataPkt)
+    val dataSegs = KcpSegment.decodeAll(dataPkt!!)
+    assertEquals(1, dataSegs.size)
+    assertEquals(KcpSegment.CMD_PUSH, dataSegs[0].cmd)
+    assertEquals(3, dataSegs[0].una)
+
+    // Out-of-order segment (sn=4 while expecting 3) must emit selective CMD_ACK
+    val push4 = KcpSegment(client.convId, KcpSegment.CMD_PUSH, 0, 128, 130, 4, 0, "d".toByteArray()).encode()
+    client.processIncomingKcp(push4)
+    val sackPkt = client.buildNextKcpPacket(baseNow + 30L)
+    assertNotNull(sackPkt)
+    val sackSegs = KcpSegment.decodeAll(sackPkt!!)
+    assertEquals(KcpSegment.CMD_ACK, sackSegs[0].cmd)
+    assertEquals(4, sackSegs[0].sn)
   }
 }

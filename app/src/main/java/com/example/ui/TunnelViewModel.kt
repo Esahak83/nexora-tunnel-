@@ -137,12 +137,22 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       refreshDeviceInfo()
     }
     viewModelScope.launch {
+      var prevStatus = ConnectionStatus.DISCONNECTED
       runtimeState.collect { rt ->
         val err = rt.errorMessage
         if (!err.isNullOrBlank()) {
           showToast(err)
           TunnelEngineState.update { it.copy(errorMessage = null) }
         }
+        if (rt.status == ConnectionStatus.CONNECTED && prevStatus != ConnectionStatus.CONNECTED && _deviceInfo.value.publicIp == "--") {
+          launch {
+            delay(2500L)
+            if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+              refreshDeviceInfo()
+            }
+          }
+        }
+        prevStatus = rt.status
       }
     }
   }

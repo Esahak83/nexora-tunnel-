@@ -13,7 +13,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.nio.ByteBuffer
+import java.security.SecureRandom
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -93,15 +93,17 @@ object ProtocolProbeEngine {
       udp = DatagramSocket()
       vpnService?.protect(udp)
       udp.soTimeout = timeoutMs
-      val query = buildDnsQueryPacket(domain)
+      val clientId = ByteArray(8).also { probeRandom.nextBytes(it) }
+      val frame = DnsttWireCodec.buildUpstreamFrame(clientId, null, probeRandom)
+      val query = DnsttWireCodec.buildTxtDnsQuery(0x4E58, frame, domain)
       val addr = InetAddress.getByName(dnsHost)
       udp.send(DatagramPacket(query, query.size, addr, dnsPort))
-      val rxBuf = ByteArray(512)
+      val rxBuf = ByteArray(1024)
       val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
       udp.receive(rxPacket)
       val rtt = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
       val rcode = if (rxPacket.length >= 4) (rxBuf[3].toInt() and 0x0F) else -1
-      // RCODE 0 = NOERROR (domain resolved / active NS). NXDOMAIN(3) or SERVFAIL(2) means invalid/unreachable NS.
+      // RCODE 0 = NOERROR from DNSTT server through the DNS resolver
       val valid = rcode == 0
       valid to if (valid) rtt else -1
     } catch (_: Exception) {
@@ -345,27 +347,5 @@ object ProtocolProbeEngine {
     }
   }
 
-  private fun buildDnsQueryPacket(domain: String): ByteArray {
-    val buffer = ByteBuffer.allocate(512)
-    buffer.putShort(0x4E58.toShort()) // Transaction ID: NX
-    buffer.putShort(0x0100.toShort()) // Standard query, recursion desired
-    buffer.putShort(1) // QDCOUNT
-    buffer.putShort(0) // ANCOUNT
-    buffer.putShort(0) // NSCOUNT
-    buffer.putShort(0) // ARCOUNT
-    for (label in domain.split(".")) {
-      val clean = label.trim()
-      if (clean.isNotEmpty() && clean.length <= 63) {
-        buffer.put(clean.length.toByte())
-        buffer.put(clean.toByteArray(Charsets.US_ASCII))
-      }
-    }
-    buffer.put(0.toByte()) // End of QNAME
-    buffer.putShort(16) // QTYPE = TXT (or A) — TXT/NS checks SlowDNS zone delegation
-    buffer.putShort(1) // QCLASS = IN
-    val out = ByteArray(buffer.position())
-    buffer.flip()
-    buffer.get(out)
-    return out
-  }
+  private val probeRandom = SecureRandom()
 }

@@ -239,14 +239,19 @@ class NexoraVpnService : VpnService() {
         return@launch
       }
 
+      val initialLatency = if (config.tunnelOverDns) {
+        sshEngine?.currentDnsttRttMs()?.coerceAtMost(handshakeMs) ?: handshakeMs
+      } else {
+        handshakeMs
+      }
       connectedSinceMillis = System.currentTimeMillis()
-      db.configDao().updatePing(config.id, handshakeMs)
+      db.configDao().updatePing(config.id, initialLatency)
 
       TunnelEngineState.update {
         it.copy(
           status = ConnectionStatus.CONNECTED,
-          latencyMs = handshakeMs,
-          latencyHistory = listOf(handshakeMs),
+          latencyMs = initialLatency,
+          latencyHistory = listOf(initialLatency),
           errorMessage = null,
         )
       }
@@ -370,29 +375,27 @@ class NexoraVpnService : VpnService() {
           }
         }
 
-        if (tick % 12L == 0L && pingInFlight.compareAndSet(false, true)) {
+        if (config.tunnelOverDns && tick % 3L == 0L && activeSsh != null && activeSsh.isConnected()) {
+          val liveRtt = activeSsh.currentDnsttRttMs()
+          if (liveRtt != null && liveRtt > 0) {
+            TunnelEngineState.update { current ->
+              current.copy(
+                latencyMs = liveRtt,
+                latencyHistory = (current.latencyHistory + liveRtt).takeLast(14),
+              )
+            }
+          }
+        } else if (!config.tunnelOverDns && tick % 12L == 0L && pingInFlight.compareAndSet(false, true)) {
           val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
           serviceScope.launch {
             try {
               val measured = if (activeSsh != null && activeSsh.isConnected()) {
-                if (config.tunnelOverDns && activeSsh.hasSlowDnsBacklog()) {
-                  activeSsh.currentDnsttRttMs() ?: -1
-                } else {
-                  val t0 = System.currentTimeMillis()
-                  val tunnelPing = runCatching {
-                    activeSsh.openTcpStream("1.1.1.1", 80).use {
-                      (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
-                    }
-                  }.getOrDefault(-1)
-                  when {
-                    tunnelPing > 0 -> tunnelPing
-                    config.tunnelOverDns -> activeSsh.currentDnsttRttMs()
-                      ?: ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
-                    else -> -1
+                val t0 = System.currentTimeMillis()
+                runCatching {
+                  activeSsh.openTcpStream("1.1.1.1", 80).use {
+                    (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
                   }
-                }
-              } else if (config.tunnelOverDns) {
-                ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver, this@NexoraVpnService).second
+                }.getOrDefault(-1)
               } else {
                 ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)
               }

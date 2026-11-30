@@ -13,9 +13,11 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketAddress
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,6 +49,10 @@ class LocalSocks5Server(
   private val activeSockets = ConcurrentHashMap.newKeySet<Closeable>()
   private data class CachedDnsEntry(val response: ByteArray, val expiresAtMs: Long)
   private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+  private val inFlightDns = ConcurrentHashMap<String, CompletableFuture<ByteArray?>>()
+  private val logLock = Any()
+  private var lastConnectFailLogAt = 0L
+  private var suppressedConnectFails = 0
 
   val bytesIn = AtomicLong(0L)
   val bytesOut = AtomicLong(0L)
@@ -165,7 +171,7 @@ class LocalSocks5Server(
       dialer.openTcpStream(dstHost, dstPort)
     } catch (e: Exception) {
       runCatching { sendSocksReply(clientOut, 0x04) }
-      onLog("[SOCKS5] Connect $dstHost:$dstPort failed: ${e.message}", true)
+      logConnectFailure(dstHost, dstPort, e.message)
       return
     }
     activeSockets.add(upstream)
@@ -333,7 +339,35 @@ class LocalSocks5Server(
       dstHost
     }
 
+    var ownFuture: CompletableFuture<ByteArray?>? = null
+    if (cacheKey != null) {
+      val existing = inFlightDns[cacheKey]
+      if (existing != null) {
+        val sharedResp = runCatching { existing.get(12, TimeUnit.SECONDS) }.getOrNull()
+        if (sharedResp != null && sharedResp.size >= 12) {
+          val resp = sharedResp.copyOf()
+          resp[0] = payload[0]
+          resp[1] = payload[1]
+          val outPacket = ByteArray(addrHeaderEnd + resp.size)
+          System.arraycopy(packet, 0, outPacket, 0, addrHeaderEnd)
+          outPacket[0] = 0
+          outPacket[1] = 0
+          outPacket[2] = 0
+          System.arraycopy(resp, 0, outPacket, addrHeaderEnd, resp.size)
+          runCatching { udpSocket.send(DatagramPacket(outPacket, outPacket.size, clientAddr)) }
+          bytesIn.addAndGet(resp.size.toLong())
+          return
+        }
+      } else {
+        val created = CompletableFuture<ByteArray?>()
+        if (inFlightDns.putIfAbsent(cacheKey, created) == null) {
+          ownFuture = created
+        }
+      }
+    }
+
     var stream: TunnelStream? = null
+    var resolvedPayload: ByteArray? = null
     try {
       stream = dialer.openTcpStream(targetDns, 53)
       val out = stream.output
@@ -350,6 +384,7 @@ class LocalSocks5Server(
       if (respLen <= 0 || respLen > 65500) return
       val respPayload = ByteArray(respLen)
       dataIn.readFully(respPayload)
+      resolvedPayload = respPayload
       bytesIn.addAndGet(respPayload.size.toLong())
 
       if (cacheKey != null && respPayload.size >= 12) {
@@ -357,8 +392,8 @@ class LocalSocks5Server(
         val rcode = flags and 0x0F
         val anCount = ((respPayload[6].toInt() and 0xFF) shl 8) or (respPayload[7].toInt() and 0xFF)
         if (rcode == 0 && anCount > 0) {
-          if (dnsCache.size > 256) dnsCache.clear()
-          dnsCache[cacheKey] = CachedDnsEntry(respPayload.copyOf(), System.currentTimeMillis() + 45_000L)
+          if (dnsCache.size > 512) dnsCache.clear()
+          dnsCache[cacheKey] = CachedDnsEntry(respPayload.copyOf(), System.currentTimeMillis() + 120_000L)
         }
       }
 
@@ -373,6 +408,10 @@ class LocalSocks5Server(
     } catch (_: EOFException) {
     } catch (_: Exception) {
     } finally {
+      if (cacheKey != null && ownFuture != null) {
+        ownFuture.complete(resolvedPayload)
+        inFlightDns.remove(cacheKey, ownFuture)
+      }
       runCatching { stream?.close() }
     }
   }
@@ -438,6 +477,25 @@ class LocalSocks5Server(
         }
       }
     } catch (_: Exception) {
+    }
+  }
+
+  private fun logConnectFailure(dstHost: String, dstPort: Int, reason: String?) {
+    val now = System.currentTimeMillis()
+    val emitMsg: String? = synchronized(logLock) {
+      if (now - lastConnectFailLogAt >= 8_000L) {
+        val extra = if (suppressedConnectFails > 0) " (+$suppressedConnectFails retried)" else ""
+        suppressedConnectFails = 0
+        lastConnectFailLogAt = now
+        "[SOCKS5] Forward $dstHost:$dstPort: ${reason ?: "closed"}$extra"
+      } else {
+        suppressedConnectFails++
+        null
+      }
+    }
+    if (emitMsg != null) {
+      // Only mark bright red error if zero tunnel traffic has succeeded yet
+      onLog(emitMsg, bytesIn.get() <= 0L)
     }
   }
 
