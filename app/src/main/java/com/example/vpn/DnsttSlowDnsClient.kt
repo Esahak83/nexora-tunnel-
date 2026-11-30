@@ -23,6 +23,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.min
@@ -529,9 +530,9 @@ class DnsttSlowDnsClient(
   @Volatile
   private var consecutivePollMisses = 0
   @Volatile
-  private var dataInFlightLimit = 22
+  private var dataInFlightLimit = 24
   @Volatile
-  private var pollInFlightLimit = 16
+  private var pollInFlightLimit = 18
   private var aimdSuccessStreak = 0
   private val inFlightLock = Any()
   private val inFlightTxIds = LinkedHashMap<Int, Long>() // txId -> deadlineMs
@@ -603,10 +604,10 @@ class DnsttSlowDnsClient(
           consecutivePollMisses = 0
           if (rcode == 0) {
             aimdSuccessStreak++
-            if (aimdSuccessStreak >= 6) {
+            if (aimdSuccessStreak >= 5) {
               aimdSuccessStreak = 0
-              dataInFlightLimit = (dataInFlightLimit + 1).coerceAtMost(32)
-              pollInFlightLimit = (pollInFlightLimit + 1).coerceAtMost(24)
+              dataInFlightLimit = (dataInFlightLimit + 1).coerceAtMost(36)
+              pollInFlightLimit = (pollInFlightLimit + 1).coerceAtMost(30)
             }
           }
           rawKcpPackets.forEach { raw -> processIncomingKcp(raw) }
@@ -641,10 +642,10 @@ class DnsttSlowDnsClient(
 
       val pollIntervalMs = when {
         kcpToSend != null -> 0L
-        activeDataFlow && consecutivePollMisses < 2 -> 6L
-        recentlyActive && activeInFlight < 10 -> 25L
-        consecutivePollMisses < 12 && activeInFlight < 4 -> 90L
-        else -> 240L
+        activeDataFlow && consecutivePollMisses < 2 -> 4L
+        recentlyActive && activeInFlight < 12 -> 20L
+        consecutivePollMisses < 12 && activeInFlight < 4 -> 80L
+        else -> 220L
       }
 
       val activePollCap = if (activeDataFlow && consecutivePollMisses < 3) pollInFlightLimit else 6
@@ -675,9 +676,9 @@ class DnsttSlowDnsClient(
         }
       } else {
         val waitMs = when {
-          kcpToSend != null -> 3L
-          activeDataFlow -> (pollIntervalMs - (now - lastPollAt)).coerceIn(2L, 6L)
-          recentlyActive -> (pollIntervalMs - (now - lastPollAt)).coerceIn(3L, 12L)
+          kcpToSend != null -> 2L
+          activeDataFlow -> (pollIntervalMs - (now - lastPollAt)).coerceIn(1L, 4L)
+          recentlyActive -> (pollIntervalMs - (now - lastPollAt)).coerceIn(2L, 10L)
           else -> 15L
         }
         kcpLock.withLock {
@@ -967,6 +968,7 @@ class DnsttSlowDnsClient(
         val bridge = LocalBridgeStream(sid, sock)
         smuxStreams[sid] = bridge
         sendSmuxFrame(SMUX_CMD_SYN, sid)
+        sendSmuxUpd(sid, 0, SMUX_STREAM_WINDOW)
         Thread({ bridge.pumpSocketToSmux() }, "dnstt-smux-tx-$sid").apply {
           isDaemon = true
           start()
@@ -982,7 +984,9 @@ class DnsttSlowDnsClient(
     private val socket: Socket,
   ) : Closeable {
     private val out: OutputStream = socket.getOutputStream()
-    private val consumedSinceUpd = AtomicInteger(0)
+    private val totalConsumed = AtomicLong(0L)
+    private var lastReportedConsumed = 0L
+    private val updLock = Any()
     private val closed = AtomicBoolean(false)
 
     fun pumpSocketToSmux() {
@@ -1011,12 +1015,17 @@ class DnsttSlowDnsClient(
       try {
         out.write(data)
         out.flush()
-        val total = consumedSinceUpd.addAndGet(data.size)
-        if (total >= 16384) {
-          val report = consumedSinceUpd.getAndSet(0)
-          if (report > 0) {
-            sendSmuxUpd(sid, report, 1_048_576)
+        val curTotal = totalConsumed.addAndGet(data.size.toLong())
+        val cumulativeToReport: Long? = synchronized(updLock) {
+          if (curTotal - lastReportedConsumed >= 16384L) {
+            lastReportedConsumed = curTotal
+            curTotal
+          } else {
+            null
           }
+        }
+        if (cumulativeToReport != null) {
+          sendSmuxUpd(sid, (cumulativeToReport and 0xFFFFFFFFL).toInt(), SMUX_STREAM_WINDOW)
         }
       } catch (_: Exception) {
         close()
@@ -1054,5 +1063,6 @@ class DnsttSlowDnsClient(
     private const val SMUX_CMD_PSH = 2
     private const val SMUX_CMD_NOP = 3
     private const val SMUX_CMD_UPD = 4
+    private const val SMUX_STREAM_WINDOW = 1_048_576
   }
 }

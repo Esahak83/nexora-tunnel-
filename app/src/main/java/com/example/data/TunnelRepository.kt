@@ -275,9 +275,14 @@ class TunnelRepository(
     var location = "--"
     var isp = "--"
 
+    val infoClient = httpClient.newBuilder()
+      .connectTimeout(15, TimeUnit.SECONDS)
+      .readTimeout(15, TimeUnit.SECONDS)
+      .build()
+
     try {
       val req = Request.Builder().url("https://ipwho.is/").get().build()
-      httpClient.newCall(req).execute().use { resp ->
+      infoClient.newCall(req).execute().use { resp ->
         if (resp.isSuccessful) {
           val json = JSONObject(resp.body?.string().orEmpty())
           if (json.optBoolean("success", true)) {
@@ -291,6 +296,23 @@ class TunnelRepository(
         }
       }
     } catch (_: Exception) {
+    }
+
+    if (publicIp == "--") {
+      try {
+        val req = Request.Builder().url("https://ipinfo.io/json").get().build()
+        infoClient.newCall(req).execute().use { resp ->
+          if (resp.isSuccessful) {
+            val json = JSONObject(resp.body?.string().orEmpty())
+            publicIp = json.optString("ip", "--").ifBlank { "--" }
+            val city = json.optString("city", "")
+            val country = json.optString("country", "")
+            location = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "--" }
+            isp = json.optString("org", "--").ifBlank { "--" }
+          }
+        }
+      } catch (_: Exception) {
+      }
     }
 
     DeviceSessionInfo(

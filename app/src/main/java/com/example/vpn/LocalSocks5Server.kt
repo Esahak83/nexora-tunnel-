@@ -481,9 +481,11 @@ class LocalSocks5Server(
   }
 
   private fun logConnectFailure(dstHost: String, dstPort: Int, reason: String?) {
+    // Once real tunnel bytes are flowing, background app socket retries/aborts shouldn't clutter Logs
+    if (bytesIn.get() > 0L) return
     val now = System.currentTimeMillis()
     val emitMsg: String? = synchronized(logLock) {
-      if (now - lastConnectFailLogAt >= 8_000L) {
+      if (now - lastConnectFailLogAt >= 10_000L) {
         val extra = if (suppressedConnectFails > 0) " (+$suppressedConnectFails retried)" else ""
         suppressedConnectFails = 0
         lastConnectFailLogAt = now
@@ -494,8 +496,7 @@ class LocalSocks5Server(
       }
     }
     if (emitMsg != null) {
-      // Only mark bright red error if zero tunnel traffic has succeeded yet
-      onLog(emitMsg, bytesIn.get() <= 0L)
+      onLog(emitMsg, true)
     }
   }
 

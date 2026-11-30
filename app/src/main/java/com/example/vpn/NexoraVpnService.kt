@@ -239,6 +239,8 @@ class NexoraVpnService : VpnService() {
         return@launch
       }
 
+      TunnelEngineState.appendLog("Verifying real connectivity through the tunnel...")
+
       val initialLatency = if (config.tunnelOverDns) {
         sshEngine?.currentDnsttRttMs()?.coerceAtMost(handshakeMs) ?: handshakeMs
       } else {
@@ -256,12 +258,12 @@ class NexoraVpnService : VpnService() {
         )
       }
       TunnelEngineState.appendLog(
-        "TUN 10.0.0.2/24 -> 127.0.0.1:$socksPort (MTU ${settings.mtu}) • Tunnel connected",
+        "Tunnel connected (${config.name} • 127.0.0.1:$socksPort)",
         isHighlight = true,
       )
       updateNotification("Connected • ${config.name}")
 
-      startTelemetryLoop(config)
+      startTelemetryLoop(config, socksPort)
     }
   }
 
@@ -317,8 +319,9 @@ class NexoraVpnService : VpnService() {
     }
   }
 
-  private fun startTelemetryLoop(config: TunnelConfig) {
+  private fun startTelemetryLoop(config: TunnelConfig, socksPort: Int) {
     val pingInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    val pingSamples = ArrayDeque<Int>()
     statsLoopJob = serviceScope.launch {
       val uid = android.os.Process.myUid()
       var prevTunRx = 0L
@@ -375,31 +378,23 @@ class NexoraVpnService : VpnService() {
           }
         }
 
-        if (config.tunnelOverDns && tick % 3L == 0L && activeSsh != null && activeSsh.isConnected()) {
-          val liveRtt = activeSsh.currentDnsttRttMs()
-          if (liveRtt != null && liveRtt > 0) {
-            TunnelEngineState.update { current ->
-              current.copy(
-                latencyMs = liveRtt,
-                latencyHistory = (current.latencyHistory + liveRtt).takeLast(14),
-              )
-            }
-          }
-        } else if (!config.tunnelOverDns && tick % 12L == 0L && pingInFlight.compareAndSet(false, true)) {
-          val pingHost = config.host.ifBlank { config.dnsResolver.substringBefore(":").ifBlank { "1.1.1.1" } }
+        if (tick % 10L == 0L && pingInFlight.compareAndSet(false, true)) {
           serviceScope.launch {
             try {
-              val measured = if (activeSsh != null && activeSsh.isConnected()) {
-                val t0 = System.currentTimeMillis()
-                runCatching {
-                  activeSsh.openTcpStream("1.1.1.1", 80).use {
-                    (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
-                  }
-                }.getOrDefault(-1)
+              val httpProbe = probeHttp204OverSocks5(socksPort)
+              val measured = httpProbe?.first ?: if (config.tunnelOverDns) {
+                activeSsh?.currentDnsttRttMs() ?: -1
               } else {
-                ProtocolProbeEngine.measureTcpLatency(pingHost, config.port, this@NexoraVpnService)
+                -1
               }
               if (measured > 0) {
+                val avgMs = synchronized(pingSamples) {
+                  pingSamples.addLast(measured)
+                  while (pingSamples.size > 20) pingSamples.removeFirst()
+                  pingSamples.average().toInt().coerceAtLeast(1)
+                }
+                val label = httpProbe?.second ?: "SlowDNS RTT"
+                TunnelEngineState.appendLog("Ping $measured ms (avg $avgMs ms) • $label")
                 TunnelEngineState.update { current ->
                   current.copy(
                     latencyMs = measured,
@@ -409,6 +404,16 @@ class NexoraVpnService : VpnService() {
               }
             } finally {
               pingInFlight.set(false)
+            }
+          }
+        } else if (config.tunnelOverDns && tick % 3L == 0L && activeSsh != null && activeSsh.isConnected()) {
+          val liveRtt = activeSsh.currentDnsttRttMs()
+          if (liveRtt != null && liveRtt > 0) {
+            TunnelEngineState.update { current ->
+              current.copy(
+                latencyMs = liveRtt,
+                latencyHistory = (current.latencyHistory + liveRtt).takeLast(14),
+              )
             }
           }
         }
@@ -423,6 +428,53 @@ class NexoraVpnService : VpnService() {
           )
         }
       }
+    }
+  }
+
+  private fun probeHttp204OverSocks5(socksPort: Int): Pair<Int, String>? {
+    if (socksPort <= 0) return null
+    val sock = java.net.Socket()
+    return try {
+      sock.soTimeout = 6000
+      sock.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 3000)
+      val out = sock.getOutputStream()
+      val inp = sock.getInputStream()
+
+      // SOCKS5 greeting: VER=5, NMETHODS=1, NO AUTH=0
+      out.write(byteArrayOf(0x05, 0x01, 0x00))
+      out.flush()
+      val greet = ByteArray(2)
+      if (inp.read(greet) < 2 || greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return null
+
+      // SOCKS5 CONNECT connectivitycheck.gstatic.com:80
+      val host = "connectivitycheck.gstatic.com".toByteArray(Charsets.US_ASCII)
+      val req = ByteArray(4 + 1 + host.size + 2)
+      req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03
+      req[4] = host.size.toByte()
+      System.arraycopy(host, 0, req, 5, host.size)
+      req[5 + host.size] = 0x00
+      req[6 + host.size] = 80.toByte()
+      val t0 = System.currentTimeMillis()
+      out.write(req)
+      out.flush()
+
+      val rep = ByteArray(10)
+      if (inp.read(rep) < 4 || rep[1] != 0x00.toByte()) return null
+
+      out.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+      out.flush()
+      val statusLine = inp.bufferedReader().readLine().orEmpty()
+      val rtt = (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
+      if (statusLine.startsWith("HTTP/")) {
+        val statusText = statusLine.substringAfter(" ").trim().ifBlank { "204 No Content" }
+        rtt to statusText
+      } else {
+        null
+      }
+    } catch (_: Exception) {
+      null
+    } finally {
+      runCatching { sock.close() }
     }
   }
 
