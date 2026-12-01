@@ -113,18 +113,32 @@ object ConfigSerializer {
   }
 
   fun parseRemoteFeed(rawJson: String): RemoteFeedPayload {
+    fun normalizeRemoteCategory(cfg: TunnelConfig): TunnelConfig {
+      val cat = if (cfg.category == TunnelCategory.MY_CONFIGS.name || cfg.category.isBlank()) {
+        TunnelCategory.TUNNELS.name
+      } else {
+        cfg.category
+      }
+      val group = if (cfg.countryGroup.equals("MY CONFIGS", ignoreCase = true) || cfg.countryGroup.isBlank()) {
+        "SLOWDNS SERVERS"
+      } else {
+        cfg.countryGroup
+      }
+      return cfg.copy(category = cat, countryGroup = group)
+    }
+
     val trimmed = rawJson.trim()
     if (trimmed.startsWith("[")) {
       val arr = JSONArray(trimmed)
       val list = (0 until arr.length()).mapNotNull { idx ->
-        arr.optJSONObject(idx)?.let { jsonToConfig(it, TunnelCategory.TUNNELS.name) }
+        arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name)) }
       }
       return RemoteFeedPayload(null, null, null, list)
     }
     val obj = JSONObject(trimmed)
     val arr = obj.optJSONArray("configs") ?: JSONArray()
     val list = (0 until arr.length()).mapNotNull { idx ->
-      arr.optJSONObject(idx)?.let { jsonToConfig(it, TunnelCategory.TUNNELS.name) }
+      arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name)) }
     }
     return RemoteFeedPayload(
       announcementTitle = obj.optString("announcementTitle").ifBlank { null },

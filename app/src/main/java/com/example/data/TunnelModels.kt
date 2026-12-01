@@ -190,7 +190,7 @@ data class TunnelSettings(
   val splitTunnelPackages: Set<String> = emptySet(),
   val directBlockRule: String = "None",
   val tlsMuxMode: String = "Custom",
-  val remoteFeedUrl: String = "",
+  val remoteFeedUrl: String = DEFAULT_REMOTE_FEED_URL,
   val telegramUrl: String = "https://t.me/NexoraZone45",
   val announcementTitle: String = "Announcement",
   val announcementBody: String = "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
@@ -198,7 +198,12 @@ data class TunnelSettings(
   val adminPin: String = "2026",
   val selectedConfigId: String = "",
   val autoHideExpired: Boolean = false,
-)
+) {
+  companion object {
+    const val DEFAULT_REMOTE_FEED_URL =
+      "https://raw.githubusercontent.com/Esahak83/nexora-servers/main/configs.json"
+  }
+}
 
 enum class ConnectionStatus {
   DISCONNECTED,

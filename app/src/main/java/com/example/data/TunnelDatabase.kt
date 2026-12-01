@@ -35,6 +35,9 @@ interface TunnelConfigDao {
   @Query("DELETE FROM tunnel_configs WHERE id = :id")
   suspend fun deleteById(id: String)
 
+  @Query("DELETE FROM tunnel_configs WHERE category != :keepCategory")
+  suspend fun deleteNonCustomConfigs(keepCategory: String = TunnelCategory.MY_CONFIGS.name)
+
   @Query("SELECT COUNT(*) FROM tunnel_configs")
   suspend fun count(): Int
 }

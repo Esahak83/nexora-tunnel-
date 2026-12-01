@@ -43,138 +43,69 @@ class TunnelRepository(
 
   suspend fun ensureSeeded() {
     val existing = configDao.getAllConfigsOnce()
+    val legacyDummyIds = setOf(
+      "starter-bd-slowdns-1",
+      "starter-bd-http-1",
+      "starter-bd-sni-1",
+      "starter-sg-vip-1",
+    )
+
     if (existing.isNotEmpty()) {
-      // Only clean legacy labels on pre-seeded starter items; never overwrite user-created servers.
-      // Also heal any user-created vpnjantit config whose NS was previously rewritten to nexoratunnel.net.
-      val migrated = existing.mapNotNull { cfg ->
-        if (!cfg.isDefault) {
-          val isVpnJantitUserConfig = cfg.host.contains("vpnjantit.com", ignoreCase = true) ||
-            cfg.sshUsername.contains("vpnjantit.com", ignoreCase = true)
-          if (isVpnJantitUserConfig && cfg.slowDnsNameserver.contains("nexoratunnel.net", ignoreCase = true)) {
-            cfg.copy(
-              slowDnsNameserver = cfg.slowDnsNameserver.replace("nexoratunnel.net", "vpnjantit.com", ignoreCase = true),
-            )
+      // Remove legacy unworking placeholder starters while preserving user configs & synced servers
+      val removedDummyIds = existing
+        .filter { it.id in legacyDummyIds && it.isDefault }
+        .map { it.id }
+      removedDummyIds.forEach { configDao.deleteById(it) }
+
+      val remaining = configDao.getAllConfigsOnce()
+      val hasTunnelTabServer = remaining.any { it.category == TunnelCategory.TUNNELS.name }
+      if (!hasTunnelTabServer) {
+        val starter = createWorkingStarterConfig()
+        configDao.upsertConfig(starter)
+        settingsStore.update { current ->
+          if (current.selectedConfigId.isBlank() || current.selectedConfigId in removedDummyIds) {
+            current.copy(selectedConfigId = starter.id)
           } else {
-            null
-          }
-        } else {
-          val needsCleanup = cfg.name.contains("vpnjantit", ignoreCase = true) ||
-            cfg.slowDnsNameserver.contains("vpnjantit", ignoreCase = true) ||
-            cfg.sshUsername.contains("vpnjantit", ignoreCase = true)
-          if (needsCleanup) {
-            cfg.copy(
-              name = cfg.name.replace(" (Vpnjantit)", " Direct", ignoreCase = true)
-                .replace("Vpnjantit", "NEXORA", ignoreCase = true),
-              slowDnsNameserver = cfg.slowDnsNameserver.replace("vpnjantit.com", "nexoratunnel.net", ignoreCase = true),
-              sshUsername = if (cfg.sshUsername.equals("vpnjantit-user", ignoreCase = true)) "nexora-user" else cfg.sshUsername,
-            )
-          } else {
-            null
+            current
           }
         }
       }
-      if (migrated.isNotEmpty()) configDao.upsertAll(migrated)
       return
     }
-    val now = System.currentTimeMillis()
-    val threeDays = 3L * 24 * 60 * 60 * 1000
-    val fiveDays = 5L * 24 * 60 * 60 * 1000
-    val sevenDays = 7L * 24 * 60 * 60 * 1000
 
-    val starters = listOf(
-      TunnelConfig(
-        id = "starter-bd-slowdns-1",
-        name = "BD SlowDNS Direct",
-        description = "DNSTT • Nameserver + Public Key SSH Tunnel",
-        countryCode = "BD",
-        countryGroup = "BD CONFIGS",
-        category = TunnelCategory.TUNNELS.name,
-        protocolEngine = ProtocolEngine.SSH.name,
-        subProtocol = "SLOWDNS",
-        host = "1.1.1.1",
-        port = 22,
-        sshUsername = "nexora-user",
-        sshPassword = "",
-        network = "UDP",
-        security = "None",
-        tunnelOverDns = true,
-        slowDnsNameserver = "ns1.nexoratunnel.net",
-        slowDnsPublicKey = "7d3e9f84a21c0b5e4c1a9f2d8e3b7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a",
-        dnsResolver = "1.1.1.1",
-        expiresAtMillis = now + threeDays,
-        lastPingMs = 64,
-        isDefault = true,
-        createdAtMillis = now,
-      ),
-      TunnelConfig(
-        id = "starter-bd-http-1",
-        name = "Server-1 (BDIX)",
-        description = "SSH + Custom HTTP Payload • High Speed",
-        countryCode = "BD",
-        countryGroup = "BD CONFIGS",
-        category = TunnelCategory.TUNNELS.name,
-        protocolEngine = ProtocolEngine.SSH.name,
-        subProtocol = "HTTP",
-        host = "104.16.132.229",
-        port = 80,
-        sshUsername = "nexora-user",
-        network = "TCP",
-        security = "None",
-        useCustomPayload = true,
-        customPayload = "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
-        expiresAtMillis = now + fiveDays,
-        lastPingMs = 67,
-        isDefault = true,
-        createdAtMillis = now - 1000,
-      ),
-      TunnelConfig(
-        id = "starter-bd-sni-1",
-        name = "SSL / SNI Direct Tunnel",
-        description = "TLS + SNI Handshake • Zero Payload Mode",
-        countryCode = "BD",
-        countryGroup = "BD CONFIGS",
-        category = TunnelCategory.TUNNELS.name,
-        protocolEngine = ProtocolEngine.SSH.name,
-        subProtocol = "SSH",
-        host = "1.1.1.1",
-        port = 443,
-        network = "TCP",
-        security = "SSL",
-        sni = "cloudflare.com",
-        expiresAtMillis = now + sevenDays,
-        lastPingMs = 70,
-        isDefault = true,
-        createdAtMillis = now - 2000,
-      ),
-      TunnelConfig(
-        id = "starter-sg-vip-1",
-        name = "SG VIP SlowDNS Pro",
-        description = "Singapore DNSTT + TLS Mux Tunnel",
-        countryCode = "SG",
-        countryGroup = "SG CONFIGS",
-        category = TunnelCategory.VIP.name,
-        protocolEngine = ProtocolEngine.V2RAY.name,
-        subProtocol = "VLESS",
-        host = "1.0.0.1",
-        port = 443,
-        network = "WS",
-        security = "TLS",
-        sni = "one.one.one.one",
-        tunnelOverDns = true,
-        slowDnsNameserver = "sg-dns.nexoratunnel.net",
-        slowDnsPublicKey = "a4b5c6d7e8f90123456789abcdef0123456789abcdef0123456789abcdef0123",
-        dnsResolver = "8.8.8.8",
-        expiresAtMillis = now + sevenDays,
-        lastPingMs = 88,
-        isDefault = true,
-        createdAtMillis = now - 3000,
-      ),
-    )
-    configDao.upsertAll(starters)
+    val starter = createWorkingStarterConfig()
+    configDao.upsertConfig(starter)
     settingsStore.update { current ->
-      if (current.selectedConfigId.isBlank()) current.copy(selectedConfigId = starters.first().id)
+      if (current.selectedConfigId.isBlank()) current.copy(selectedConfigId = starter.id)
       else current
     }
+  }
+
+  private fun createWorkingStarterConfig(): TunnelConfig {
+    return TunnelConfig(
+      id = "slowdns-server-1",
+      name = "SlowDNS Direct 1",
+      description = "SSH • SlowDNS (DNSTT)",
+      countryCode = "BD",
+      countryGroup = "SLOWDNS SERVERS",
+      category = TunnelCategory.TUNNELS.name,
+      protocolEngine = ProtocolEngine.SSH.name,
+      subProtocol = "SLOWDNS",
+      host = "ns-th2.vpnjantit.com",
+      port = 22,
+      sshUsername = "esahak7857-vpnjantit.com",
+      sshPassword = "228960",
+      network = "UDP",
+      security = "None",
+      customPayload = "",
+      tunnelOverDns = true,
+      slowDnsNameserver = "ns-th2.vpnjantit.com",
+      slowDnsPublicKey = "fe4ee13e2017d44827cf840de6269c37f918b8df8488262902d4b73e31460955",
+      dnsResolver = "8.8.8.8:53",
+      expiresAtMillis = 1796669574913L,
+      isDefault = false,
+      createdAtMillis = System.currentTimeMillis(),
+    )
   }
 
   suspend fun saveConfig(config: TunnelConfig) {
@@ -215,15 +146,26 @@ class TunnelRepository(
       return@withContext Result.failure(IllegalStateException("No Remote Config URL configured"))
     }
     return@withContext try {
+      val activeSocksPort = TunnelEngineState.state.value.socksPort
+      val client = buildTunnelAwareClient(socksPort = activeSocksPort, connectSec = 12, readSec = 15)
       val request = Request.Builder().url(trimmed).get().build()
-      httpClient.newCall(request).execute().use { response ->
+      client.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
           return@withContext Result.failure(IllegalStateException("HTTP ${response.code}"))
         }
         val body = response.body?.string().orEmpty()
         val parsed = ConfigSerializer.parseRemoteFeed(body)
         if (parsed.configs.isNotEmpty()) {
+          configDao.deleteNonCustomConfigs(TunnelCategory.MY_CONFIGS.name)
           configDao.upsertAll(parsed.configs)
+          val remainingIds = configDao.getAllConfigsOnce().map { it.id }.toSet()
+          settingsStore.update { cur ->
+            if (cur.selectedConfigId.isBlank() || cur.selectedConfigId !in remainingIds) {
+              cur.copy(selectedConfigId = parsed.configs.first().id)
+            } else {
+              cur
+            }
+          }
         }
         if (parsed.announcementBody != null || parsed.telegramUrl != null || parsed.announcementTitle != null) {
           settingsStore.update { cur ->
@@ -374,9 +316,19 @@ class TunnelRepository(
   }
 
   suspend fun exportAllAsJson(): String {
-    val configs = configDao.getAllConfigsOnce()
+    val allConfigs = configDao.getAllConfigsOnce()
+    val publishable = allConfigs.filter { !it.isDefault }.ifEmpty { allConfigs }
+      .map { cfg ->
+        val cat = if (cfg.category == TunnelCategory.MY_CONFIGS.name) TunnelCategory.TUNNELS.name else cfg.category
+        val group = if (cfg.countryGroup.equals("MY CONFIGS", ignoreCase = true) || cfg.countryGroup.isBlank()) {
+          "SLOWDNS SERVERS"
+        } else {
+          cfg.countryGroup
+        }
+        cfg.copy(category = cat, countryGroup = group)
+      }
     val settings = settingsFlow.first()
-    return ConfigSerializer.exportFeedJson(configs, settings)
+    return ConfigSerializer.exportFeedJson(publishable, settings)
   }
 
   private fun collectLocalIps(): String {

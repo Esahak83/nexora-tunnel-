@@ -64,7 +64,7 @@ class SettingsDataStore(private val context: Context) {
       splitTunnelPackages = prefs[Keys.SPLIT_TUNNEL_PACKAGES] ?: emptySet(),
       directBlockRule = prefs[Keys.DIRECT_BLOCK_RULE] ?: "None",
       tlsMuxMode = prefs[Keys.TLS_MUX_MODE] ?: "Custom",
-      remoteFeedUrl = prefs[Keys.REMOTE_FEED_URL] ?: "",
+      remoteFeedUrl = prefs[Keys.REMOTE_FEED_URL]?.takeIf { it.isNotBlank() } ?: TunnelSettings.DEFAULT_REMOTE_FEED_URL,
       telegramUrl = prefs[Keys.TELEGRAM_URL] ?: "https://t.me/NexoraZone45",
       announcementTitle = prefs[Keys.ANNOUNCEMENT_TITLE] ?: "Announcement",
       announcementBody = prefs[Keys.ANNOUNCEMENT_BODY]
