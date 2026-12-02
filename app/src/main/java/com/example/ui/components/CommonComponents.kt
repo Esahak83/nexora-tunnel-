@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -50,17 +52,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -68,6 +78,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -76,6 +88,7 @@ import com.example.R
 import com.example.data.ConnectionStatus
 import com.example.data.FetchingModalState
 import com.example.ui.MainTab
+import com.example.ui.theme.DarkNexoraColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -84,90 +97,306 @@ import kotlin.math.sin
 
 @Composable
 fun SplashProtectionScreen() {
-  val colors = LocalNexoraColors.current
-  val infinite = rememberInfiniteTransition(label = "splash_pulse")
-  val glowAlpha by infinite.animateFloat(
-    initialValue = 0.45f,
-    targetValue = 0.95f,
-    animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-    label = "glow",
-  )
+  val bgNavy = Color(0xFF060C1A)
+  val neonLime = Color(0xFFB6FF00)
+  val badgeGreen = DarkNexoraColors.emerald
+  val badgeBg = DarkNexoraColors.emeraldContainer
+  val badgeTrack = DarkNexoraColors.cardBorder
+  val progressAnim = remember { Animatable(0f) }
 
-  Box(
+  LaunchedEffect(Unit) {
+    progressAnim.animateTo(
+      targetValue = 1f,
+      animationSpec = tween(durationMillis = 2900, easing = LinearEasing),
+    )
+  }
+
+  val p = progressAnim.value
+  val shieldProgress = FastOutSlowInEasing.transform((p / 0.30f).coerceIn(0f, 1f))
+  val textAlpha = FastOutSlowInEasing.transform(((p - 0.24f) / 0.22f).coerceIn(0f, 1f))
+  val textScale = 0.88f + 0.12f * textAlpha
+  val ringProgress = FastOutSlowInEasing.transform(((p - 0.45f) / 0.32f).coerceIn(0f, 1f))
+  val lockRaw = ((p - 0.72f) / 0.18f).coerceIn(0f, 1f)
+  val lockScale = if (lockRaw <= 0f) {
+    0f
+  } else {
+    val s = 1.70158f
+    val t = lockRaw - 1f
+    (t * t * ((s + 1f) * t + s) + 1f).coerceAtLeast(0f)
+  }
+
+  Column(
     modifier = Modifier
       .fillMaxSize()
-      .background(Color.Black),
+      .background(bgNavy)
+      .padding(horizontal = 24.dp, vertical = 40.dp)
+      .navigationBarsPadding(),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.SpaceBetween,
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxSize()
-        .padding(horizontal = 24.dp, vertical = 40.dp)
-        .navigationBarsPadding(),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-      Spacer(Modifier.height(24.dp))
+    Spacer(Modifier.height(36.dp))
 
-      Box(contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(220.dp)) {
-          drawCircle(
-            brush = Brush.radialGradient(
-              colors = listOf(
-                colors.emerald.copy(alpha = glowAlpha * 0.35f),
-                Color.Transparent,
-              )
-            )
+    Box(
+      modifier = Modifier.size(280.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+
+        // Exact heraldic shield proportions matching img_nexora_logo & demo video (0.91 W:H ratio)
+        val topPeakY = cy - h * 0.29f
+        val topShoulderY = cy - h * 0.205f
+        val sideX = w * 0.262f
+        val bottomY = cy + h * 0.29f
+
+        val fullShieldPath = Path().apply {
+          moveTo(cx, topPeakY)
+          quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.052f, cx - sideX, topShoulderY)
+          cubicTo(
+            cx - sideX * 1.03f, cy + h * 0.025f,
+            cx - sideX * 0.76f, cy + h * 0.175f,
+            cx, bottomY,
+          )
+          cubicTo(
+            cx + sideX * 0.76f, cy + h * 0.175f,
+            cx + sideX * 1.03f, cy + h * 0.025f,
+            cx + sideX, topShoulderY,
+          )
+          quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.052f, cx, topPeakY)
+          close()
+        }
+
+        val leftHalfPath = Path().apply {
+          moveTo(cx, topPeakY)
+          quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.052f, cx - sideX, topShoulderY)
+          cubicTo(
+            cx - sideX * 1.03f, cy + h * 0.025f,
+            cx - sideX * 0.76f, cy + h * 0.175f,
+            cx, bottomY,
           )
         }
-        Image(
-          painter = painterResource(id = R.drawable.img_nexora_logo),
-          contentDescription = "NEXORA TUNNEL Logo",
-          modifier = Modifier
-            .size(168.dp)
-            .clip(RoundedCornerShape(28.dp)),
-          contentScale = ContentScale.Fit,
-        )
-      }
+        val rightHalfPath = Path().apply {
+          moveTo(cx, topPeakY)
+          quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.052f, cx + sideX, topShoulderY)
+          cubicTo(
+            cx + sideX * 1.03f, cy + h * 0.025f,
+            cx + sideX * 0.76f, cy + h * 0.175f,
+            cx, bottomY,
+          )
+        }
 
-      Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Surface(
-          shape = RoundedCornerShape(50),
-          color = colors.emeraldContainer.copy(alpha = 0.85f),
-          border = BorderStroke(1.dp, colors.emerald.copy(alpha = glowAlpha)),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Shield,
-              contentDescription = null,
-              tint = colors.emerald,
-              modifier = Modifier.size(18.dp),
+        val orbitRect = Rect(
+          left = cx - w * 0.45f,
+          top = cy - h * 0.125f,
+          right = cx + w * 0.45f,
+          bottom = cy + h * 0.205f,
+        )
+        val orbitPivot = Offset(cx, cy + h * 0.04f)
+
+        // 1. Back arc of orbital ring behind the shield
+        if (ringProgress > 0.15f) {
+          val backAlpha = ((ringProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+          rotate(degrees = -22f, pivot = orbitPivot) {
+            val backPath = Path().apply {
+              addArc(orbitRect, startAngleDegrees = 195f, sweepAngleDegrees = 135f)
+            }
+            drawPath(
+              path = backPath,
+              color = neonLime.copy(alpha = 0.22f * backAlpha),
+              style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round),
             )
-            Text(
-              text = stringResource(R.string.protection_badge),
-              color = colors.emerald,
-              fontFamily = SpaceGroteskFontFamily,
-              fontWeight = FontWeight.Bold,
-              fontSize = 12.sp,
-              letterSpacing = 0.8.sp,
+            drawPath(
+              path = backPath,
+              color = neonLime.copy(alpha = 0.90f * backAlpha),
+              style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
             )
           }
         }
-        LinearProgressIndicator(
-          modifier = Modifier
-            .width(160.dp)
-            .height(3.dp)
-            .clip(RoundedCornerShape(50)),
-          color = colors.emerald,
-          trackColor = colors.cardBorder,
+
+        // 2. Mask shield interior so back orbital arc sits behind the shield
+        drawPath(path = fullShieldPath, color = bgNavy)
+
+        // 3. Draw symmetrical shield outline with sharp architectural corners
+        if (shieldProgress > 0f) {
+          val strokeW = 7.dp.toPx()
+          val glowW = 15.dp.toPx()
+          val leftMeasure = PathMeasure().apply { setPath(leftHalfPath, false) }
+          val rightMeasure = PathMeasure().apply { setPath(rightHalfPath, false) }
+          val leftDrawn = Path()
+          val rightDrawn = Path()
+          leftMeasure.getSegment(0f, leftMeasure.length * shieldProgress, leftDrawn, true)
+          rightMeasure.getSegment(0f, rightMeasure.length * shieldProgress, rightDrawn, true)
+
+          drawPath(
+            path = leftDrawn,
+            color = neonLime.copy(alpha = 0.20f * shieldProgress),
+            style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+          )
+          drawPath(
+            path = rightDrawn,
+            color = neonLime.copy(alpha = 0.20f * shieldProgress),
+            style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+          )
+          drawPath(
+            path = leftDrawn,
+            color = neonLime,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+          )
+          drawPath(
+            path = rightDrawn,
+            color = neonLime,
+            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+          )
+        }
+
+        // 4. Front sweeping orbital swoosh ring wrapping across lower-front of shield
+        if (ringProgress > 0f) {
+          rotate(degrees = -22f, pivot = orbitPivot) {
+            val frontArc = Path().apply {
+              addArc(orbitRect, startAngleDegrees = 330f, sweepAngleDegrees = 225f)
+            }
+            val arcMeasure = PathMeasure().apply { setPath(frontArc, false) }
+            val swept = Path()
+            arcMeasure.getSegment(0f, arcMeasure.length * ringProgress, swept, true)
+
+            drawPath(
+              path = swept,
+              color = neonLime.copy(alpha = 0.24f),
+              style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawPath(
+              path = swept,
+              color = neonLime,
+              style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round),
+            )
+          }
+        }
+
+        // 5. Glowing padlock badge on lower-right curve of the orbital ring
+        if (lockScale > 0f) {
+          val lockCx = cx + w * 0.145f
+          val lockCy = cy + h * 0.148f
+          val s = lockScale
+          val bodyW = 22.dp.toPx() * s
+          val bodyH = 18.dp.toPx() * s
+          val shackleR = 6.4.dp.toPx() * s
+
+          drawCircle(
+            color = bgNavy,
+            radius = 19.dp.toPx() * s,
+            center = Offset(lockCx, lockCy),
+          )
+
+          drawArc(
+            color = neonLime,
+            startAngle = 180f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(lockCx - shackleR, lockCy - bodyH * 0.45f - shackleR * 1.45f),
+            size = Size(shackleR * 2f, shackleR * 2.2f),
+            style = Stroke(width = 3.2.dp.toPx() * s, cap = StrokeCap.Round),
+          )
+
+          drawRoundRect(
+            color = neonLime,
+            topLeft = Offset(lockCx - bodyW / 2f, lockCy - bodyH * 0.30f),
+            size = Size(bodyW, bodyH),
+            cornerRadius = CornerRadius(4.2.dp.toPx() * s, 4.2.dp.toPx() * s),
+          )
+
+          val holeY = lockCy + bodyH * 0.12f
+          drawCircle(
+            color = bgNavy,
+            radius = 2.4.dp.toPx() * s,
+            center = Offset(lockCx, holeY),
+          )
+          drawLine(
+            color = bgNavy,
+            start = Offset(lockCx, holeY),
+            end = Offset(lockCx, holeY + 4.8.dp.toPx() * s),
+            strokeWidth = 2.2.dp.toPx() * s,
+            cap = StrokeCap.Round,
+          )
+        }
+      }
+
+      // 6. Centered "NEXORA / TUNNEL" branding inside shield
+      Column(
+        modifier = Modifier
+          .padding(bottom = 18.dp)
+          .graphicsLayer {
+            alpha = textAlpha
+            scaleX = textScale
+            scaleY = textScale
+          },
+        horizontalAlignment = Alignment.CenterHorizontally,
+      ) {
+        Text(
+          text = "NEXORA",
+          color = neonLime,
+          fontFamily = SpaceGroteskFontFamily,
+          fontWeight = FontWeight.ExtraBold,
+          fontSize = 23.sp,
+          letterSpacing = 2.2.sp,
+          textAlign = TextAlign.Center,
+        )
+        Text(
+          text = "TUNNEL",
+          color = neonLime,
+          fontFamily = SpaceGroteskFontFamily,
+          fontWeight = FontWeight.Bold,
+          fontSize = 21.sp,
+          letterSpacing = 2.4.sp,
+          textAlign = TextAlign.Center,
         )
       }
+    }
+
+    // Bottom Protected / Secured badge + progress indicator in green
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(50),
+        color = badgeBg.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, badgeGreen.copy(alpha = 0.50f + 0.45f * p)),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Shield,
+            contentDescription = null,
+            tint = badgeGreen,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stringResource(R.string.protection_badge),
+            color = badgeGreen,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            letterSpacing = 0.8.sp,
+          )
+        }
+      }
+      LinearProgressIndicator(
+        progress = { p },
+        modifier = Modifier
+          .width(168.dp)
+          .height(3.dp)
+          .clip(RoundedCornerShape(50)),
+        color = badgeGreen,
+        trackColor = badgeTrack,
+        gapSize = 0.dp,
+        drawStopIndicator = {},
+      )
     }
   }
 }
@@ -387,6 +616,7 @@ fun PowerCoreButton(
   status: ConnectionStatus,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
+  dialSize: Dp = 224.dp,
 ) {
   val colors = LocalNexoraColors.current
   val isConnected = status == ConnectionStatus.CONNECTED
@@ -406,9 +636,12 @@ fun PowerCoreButton(
     label = "sweep",
   )
 
+  val innerSize = dialSize * 0.65f
+  val iconSize = dialSize * 0.23f
+
   Box(
     modifier = modifier
-      .size((178 * scale).dp)
+      .size(dialSize * scale)
       .clip(CircleShape)
       .clickable(onClick = onClick)
       .testTag("power_connect_button"),
@@ -428,24 +661,31 @@ fun PowerCoreButton(
         )
       }
 
-      // Tick marks around outer gauge ring
+      // Precision radial gauge ticks inside outer ring (major every 5th tick)
       val tickCount = 60
+      val tickOuterR = outerRadius - 2.dp.toPx()
       for (i in 0 until tickCount) {
+        val isMajor = i % 5 == 0
         val angleRad = Math.toRadians((i * 6.0) - 90.0)
-        val innerR = outerRadius - 7.dp.toPx()
+        val tickLen = if (isMajor) 10.dp.toPx() else 6.dp.toPx()
+        val innerR = tickOuterR - tickLen
         val start = Offset(
           center.x + (innerR * cos(angleRad)).toFloat(),
           center.y + (innerR * sin(angleRad)).toFloat(),
         )
         val end = Offset(
-          center.x + (outerRadius * cos(angleRad)).toFloat(),
-          center.y + (outerRadius * sin(angleRad)).toFloat(),
+          center.x + (tickOuterR * cos(angleRad)).toFloat(),
+          center.y + (tickOuterR * sin(angleRad)).toFloat(),
         )
         drawLine(
-          color = if (isConnected) colors.emerald.copy(alpha = 0.45f) else colors.powerRingTrack,
+          color = when {
+            isConnected -> colors.emerald.copy(alpha = if (isMajor) 0.65f else 0.42f)
+            isMajor -> colors.powerRingTrack.copy(alpha = 0.95f)
+            else -> colors.powerRingTrack.copy(alpha = 0.72f)
+          },
           start = start,
           end = end,
-          strokeWidth = 1.4.dp.toPx(),
+          strokeWidth = if (isMajor) 1.8.dp.toPx() else 1.3.dp.toPx(),
         )
       }
 
@@ -477,7 +717,7 @@ fun PowerCoreButton(
 
     Box(
       modifier = Modifier
-        .size(122.dp)
+        .size(innerSize)
         .clip(CircleShape)
         .background(
           brush = if (isConnected) {
@@ -497,7 +737,7 @@ fun PowerCoreButton(
         imageVector = Icons.Filled.PowerSettingsNew,
         contentDescription = if (isConnected) "Disconnect VPN" else "Connect VPN",
         tint = if (isConnected) Color(0xFF06150A) else colors.textMuted,
-        modifier = Modifier.size(40.dp),
+        modifier = Modifier.size(iconSize),
       )
     }
   }
@@ -538,7 +778,11 @@ fun LatencySparkline(
 }
 
 @Composable
-fun CountryFlagBadge(countryCode: String, modifier: Modifier = Modifier) {
+fun CountryFlagBadge(
+  countryCode: String,
+  modifier: Modifier = Modifier,
+  fontSize: TextUnit = 16.sp,
+) {
   val emoji = when (countryCode.uppercase()) {
     "BD" -> "\uD83C\uDDE7\uD83C\uDDE9"
     "SG" -> "\uD83C\uDDF8\uD83C\uDDEC"
@@ -551,7 +795,7 @@ fun CountryFlagBadge(countryCode: String, modifier: Modifier = Modifier) {
   }
   Text(
     text = emoji,
-    fontSize = 16.sp,
+    fontSize = fontSize,
     modifier = modifier,
   )
 }
@@ -577,10 +821,10 @@ fun ProtocolChip(text: String, kind: Int = 0) {
     Text(
       text = text,
       color = textColor,
-      fontSize = 10.sp,
+      fontSize = 10.5.sp,
       fontWeight = FontWeight.SemiBold,
       fontFamily = SpaceGroteskFontFamily,
-      modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+      modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp),
     )
   }
 }

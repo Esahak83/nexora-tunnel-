@@ -22,6 +22,7 @@ import com.example.vpn.TunnelEngineState
 import com.example.vpn.TunnelRuntimeState
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 enum class MainTab {
@@ -138,11 +140,14 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   init {
     viewModelScope.launch {
-      repository.ensureSeeded()
-      val initialSettings = repository.settingsFlow.first()
+      val splashMinDelay = async { delay(3200L) }
+      val initialSettings = withContext(Dispatchers.IO) {
+        repository.ensureSeeded()
+        repository.settingsFlow.first()
+      }
       val feedUrl = initialSettings.remoteFeedUrl
 
-      val syncDeferred = async {
+      val syncDeferred = async(Dispatchers.IO) {
         if (feedUrl.isNotBlank() && ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
           repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
         } else {
@@ -150,7 +155,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         }
       }
 
-      delay(300L)
+      splashMinDelay.await()
       _showSplash.value = false
       if (!initialSettings.hideAnnouncement) {
         launch {
@@ -188,8 +193,8 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         }
       }
     }
-    _deviceInfo.value = repository.getLocalDeviceSnapshot()
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
+      _deviceInfo.value = repository.getLocalDeviceSnapshot()
       refreshDeviceInfo()
     }
     viewModelScope.launch {
@@ -279,6 +284,15 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun consumeAutoConnectTrigger() {
     _pendingAutoConnect.value = false
+  }
+
+  fun replaySplashPreview() {
+    if (_showSplash.value) return
+    _showSplash.value = true
+    viewModelScope.launch {
+      delay(3200L)
+      _showSplash.value = false
+    }
   }
 
   fun dismissAnnouncement() {

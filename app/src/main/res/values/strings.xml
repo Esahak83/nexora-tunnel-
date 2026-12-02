@@ -1,12 +1,12 @@
 <resources>
     <string name="app_name">NEXORA TUNNEL</string>
-    <string name="app_version">v1.0.64</string>
+    <string name="app_version">v1.0.65</string>
     <string name="telegram_url">https://t.me/NexoraZone45</string>
     <string name="announcement_title">Announcement</string>
     <string name="announcement_body">সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।</string>
     <string name="btn_join_telegram">Join Telegram</string>
     <string name="btn_ok">OK</string>
-    <string name="protection_badge">PROTECTED • NEXORA SHIELD ACTIVE</string>
+    <string name="protection_badge">PROTECTED • NEXORA SECURED</string>
     <string name="status_not_protected">Not protected</string>
     <string name="status_secured">Secured</string>
     <string name="tap_to_connect">TAP TO CONNECT</string>

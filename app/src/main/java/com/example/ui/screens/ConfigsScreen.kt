@@ -497,7 +497,7 @@ private fun ConfigItemCard(
               modifier = Modifier.size(22.dp),
             )
           } else {
-            CountryFlagBadge(config.countryCode)
+            CountryFlagBadge(config.countryCode, fontSize = 22.sp)
           }
         }
       }

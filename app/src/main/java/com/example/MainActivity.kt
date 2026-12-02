@@ -14,7 +14,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -126,7 +127,6 @@ private fun NexoraRootApp(
   val isAdminUnlocked by viewModel.isAdminUnlocked.collectAsStateWithLifecycle()
   val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
   val promptReconnect by viewModel.promptReconnectAfterReload.collectAsStateWithLifecycle()
-  val updateAvailablePendingReconnect by viewModel.updateAvailablePendingReconnect.collectAsStateWithLifecycle()
   val pendingAutoConnect by viewModel.pendingAutoConnect.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
@@ -306,7 +306,13 @@ private fun NexoraRootApp(
     Box(
       modifier = Modifier
         .fillMaxSize()
-        .background(if (settings.darkTheme) Color(0xFF070B08) else Color(0xFFF2F6F3)),
+        .background(
+          when {
+            showSplash -> Color(0xFF060C1A)
+            settings.darkTheme -> Color(0xFF070B08)
+            else -> Color(0xFFF2F6F3)
+          }
+        ),
     ) {
       if (wallpaperActive) {
         WallpaperBackdrop(
@@ -384,6 +390,10 @@ private fun NexoraRootApp(
                 scope.launch { drawerState.close() }
                 viewModel.openSubScreen(SubScreen.DEVELOPER_INFO)
               },
+              onPreviewSplashClick = {
+                scope.launch { drawerState.close() }
+                viewModel.replaySplashPreview()
+              },
             )
           }
         },
@@ -414,18 +424,11 @@ private fun NexoraRootApp(
                   activeConfig = activeConfig,
                   settings = settings,
                   speedTestRunning = speedTestRunning,
-                  updateAvailablePendingReconnect = updateAvailablePendingReconnect,
                   onOpenDrawer = { scope.launch { drawerState.open() } },
                   onToggleTheme = {
                     viewModel.toggleSetting { it.copy(darkTheme = !it.darkTheme) }
                   },
                   onPowerClick = startConnectFlow,
-                  onReconnectClick = {
-                    viewModel.reconnectVpn { prepareIntent ->
-                      runCatching { vpnPermissionLauncher.launch(prepareIntent) }
-                        .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
-                    }
-                  },
                   onSelectServerClick = { viewModel.selectTab(MainTab.CONFIGS) },
                   onSplitTunnelClick = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
                   onSpeedTestClick = {
@@ -633,8 +636,8 @@ private fun NexoraRootApp(
       // Startup Logo & Protection Splash Screen
       AnimatedVisibility(
         visible = showSplash,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = EnterTransition.None,
+        exit = fadeOut(animationSpec = tween(durationMillis = 260)),
       ) {
         SplashProtectionScreen()
       }

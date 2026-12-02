@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
@@ -58,6 +57,7 @@ import com.example.R
 import com.example.data.ConnectionStatus
 import com.example.data.TunnelConfig
 import com.example.data.TunnelSettings
+import com.example.ui.components.CountryFlagBadge
 import com.example.ui.components.LatencySparkline
 import com.example.ui.components.PowerCoreButton
 import com.example.ui.components.ProtocolChip
@@ -75,11 +75,9 @@ fun HomeScreen(
   activeConfig: TunnelConfig?,
   settings: TunnelSettings,
   speedTestRunning: Boolean,
-  updateAvailablePendingReconnect: Boolean,
   onOpenDrawer: () -> Unit,
   onToggleTheme: () -> Unit,
   onPowerClick: () -> Unit,
-  onReconnectClick: () -> Unit,
   onSelectServerClick: () -> Unit,
   onSplitTunnelClick: () -> Unit,
   onSpeedTestClick: () -> Unit,
@@ -91,6 +89,8 @@ fun HomeScreen(
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val minHeight = maxHeight
+    val dialSize = minOf(maxWidth * 0.56f, maxHeight * 0.305f).coerceIn(184.dp, 226.dp)
+
     Column(
       modifier = Modifier
         .fillMaxWidth()
@@ -193,15 +193,16 @@ fun HomeScreen(
         }
       }
 
-      // Compact top spacing above PowerCoreButton so bottom cards sit cleanly above bottom bar
-      Spacer(modifier = Modifier.weight(0.5f).heightIn(min = 6.dp))
+      // Flexible upper breathing room above PowerCoreButton so bottom cards anchor cleanly above bottom bar
+      Spacer(modifier = Modifier.weight(1f).heightIn(min = 10.dp))
 
       PowerCoreButton(
         status = runtimeState.status,
         onClick = onPowerClick,
+        dialSize = dialSize,
       )
 
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(14.dp))
 
       Text(
         text = when {
@@ -212,122 +213,89 @@ fun HomeScreen(
         color = if (isConnected) colors.emerald else colors.textMuted,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 11.sp,
-        letterSpacing = 2.4.sp,
+        fontSize = 12.sp,
+        letterSpacing = 2.6.sp,
       )
-      Spacer(Modifier.height(2.dp))
+      Spacer(Modifier.height(4.dp))
       Text(
         text = formatDuration(runtimeState.elapsedSeconds),
         color = if (isConnected) colors.textPrimary else colors.textMuted,
         fontFamily = JetBrainsMonoFontFamily,
-        fontSize = 23.sp,
-        letterSpacing = 2.5.sp,
+        fontSize = 26.sp,
+        letterSpacing = 2.8.sp,
       )
-      Spacer(Modifier.height(2.dp))
+      Spacer(Modifier.height(3.dp))
       Text(
         text = activeConfig?.name ?: "No server selected",
         color = colors.textMuted,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
 
-      if (activeConfig != null) {
-        Spacer(Modifier.height(10.dp))
-        val highlightUpdate = updateAvailablePendingReconnect
-        val pillBg = when {
-          highlightUpdate -> colors.amber.copy(alpha = 0.16f)
-          isConnected || isConnecting -> colors.emerald.copy(alpha = 0.14f)
-          else -> colors.card
-        }
-        val pillBorder = when {
-          highlightUpdate -> colors.amber.copy(alpha = 0.7f)
-          isConnected || isConnecting -> colors.emerald.copy(alpha = 0.55f)
-          else -> colors.cardBorder
-        }
-        val pillTint = when {
-          highlightUpdate -> colors.amber
-          isConnected || isConnecting -> colors.emerald
-          else -> colors.textPrimary
-        }
-        Surface(
-          modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onReconnectClick)
-            .testTag("reconnect_button"),
-          shape = RoundedCornerShape(24.dp),
-          color = pillBg,
-          border = BorderStroke(1.dp, pillBorder),
-        ) {
-          Row(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Filled.Refresh,
-              contentDescription = "Reconnect VPN",
-              tint = pillTint,
-              modifier = Modifier.size(18.dp),
-            )
-            Text(
-              text = if (highlightUpdate) "Update Ready • Reconnect" else "Reconnect",
-              color = pillTint,
-              fontFamily = SpaceGroteskFontFamily,
-              fontWeight = FontWeight.Bold,
-              fontSize = 13.sp,
-              letterSpacing = 0.6.sp,
-            )
-          }
-        }
-      }
+      Spacer(modifier = Modifier.weight(0.55f).heightIn(min = 10.dp))
 
-      Spacer(modifier = Modifier.weight(0.3f).heightIn(min = 8.dp))
-
-      // Bottom stack aligned cleanly right above the bottom nav bar (never behind it)
+      // Bottom stack aligned cleanly right above the bottom nav bar
       Surface(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(16.dp))
+          .clip(RoundedCornerShape(18.dp))
           .clickable(onClick = onSelectServerClick)
           .testTag("active_tunnel_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.cardBorder),
       ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 14.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Icon(
-              imageVector = Icons.Filled.Public,
-              contentDescription = null,
-              tint = colors.textMuted,
-              modifier = Modifier.size(20.dp),
-            )
+            Surface(
+              modifier = Modifier.size(48.dp),
+              shape = RoundedCornerShape(13.dp),
+              color = colors.emeraldContainer,
+              border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                if (activeConfig != null) {
+                  CountryFlagBadge(
+                    countryCode = activeConfig.countryCode.ifBlank { "BD" },
+                    fontSize = 22.sp,
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Filled.Public,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier.size(22.dp),
+                  )
+                }
+              }
+            }
             Column(modifier = Modifier.weight(1f)) {
               Text(
                 text = "ACTIVE TUNNEL",
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelMedium,
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
+                letterSpacing = 0.8.sp,
               )
+              Spacer(Modifier.height(2.dp))
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                   text = activeConfig?.name ?: "Select Config",
                   color = colors.textPrimary,
                   fontFamily = SpaceGroteskFontFamily,
                   fontWeight = FontWeight.Bold,
-                  fontSize = 14.sp,
+                  fontSize = 16.sp,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -335,10 +303,10 @@ fun HomeScreen(
                   imageVector = Icons.Filled.KeyboardArrowDown,
                   contentDescription = "Change Server",
                   tint = colors.emerald,
-                  modifier = Modifier.size(18.dp),
+                  modifier = Modifier.size(20.dp),
                 )
               }
-              Spacer(Modifier.height(4.dp))
+              Spacer(Modifier.height(6.dp))
               Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 (activeConfig?.protocolChips() ?: listOf("SSH", "UDP", "DNSTT")).take(3).forEachIndexed { idx, chip ->
                   ProtocolChip(text = chip, kind = idx)
@@ -349,29 +317,29 @@ fun HomeScreen(
 
           Column(horizontalAlignment = Alignment.End) {
             SignalBars(active = isConnected || (activeConfig?.lastPingMs ?: -1) > 0)
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             val shownPing = runtimeState.latencyMs ?: activeConfig?.lastPingMs?.takeIf { it > 0 }
             Text(
               text = if (shownPing != null) "$shownPing ms" else "-",
               color = if (isConnected) colors.emerald else colors.textMuted,
               fontFamily = JetBrainsMonoFontFamily,
               fontWeight = FontWeight.SemiBold,
-              fontSize = 11.sp,
+              fontSize = 12.sp,
             )
           }
         }
       }
 
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(10.dp))
 
       // Live Speed & Latency + Session Card
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.cardBorder),
       ) {
-        Column(modifier = Modifier.padding(10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -384,20 +352,21 @@ fun HomeScreen(
                 imageVector = Icons.Filled.ArrowDownward,
                 contentDescription = null,
                 tint = if (isConnected) colors.emerald else colors.textDim,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(16.dp),
               )
-              Spacer(Modifier.height(2.dp))
+              Spacer(Modifier.height(4.dp))
               Text(
                 text = formatBytesSpeed(runtimeState.downloadBps),
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
               )
-              Text("Download", color = colors.textMuted, fontSize = 10.sp)
+              Spacer(Modifier.height(2.dp))
+              Text("Download", color = colors.textMuted, fontSize = 11.sp)
             }
 
-            VerticalDivider(modifier = Modifier.height(34.dp), color = colors.cardBorder)
+            VerticalDivider(modifier = Modifier.height(42.dp), color = colors.cardBorder)
 
             Column(
               modifier = Modifier.weight(1f),
@@ -407,20 +376,21 @@ fun HomeScreen(
                 imageVector = Icons.Filled.ArrowUpward,
                 contentDescription = null,
                 tint = if (isConnected) colors.emerald else colors.textDim,
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier.size(16.dp),
               )
-              Spacer(Modifier.height(2.dp))
+              Spacer(Modifier.height(4.dp))
               Text(
                 text = formatBytesSpeed(runtimeState.uploadBps),
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
               )
-              Text("Upload", color = colors.textMuted, fontSize = 10.sp)
+              Spacer(Modifier.height(2.dp))
+              Text("Upload", color = colors.textMuted, fontSize = 11.sp)
             }
 
-            VerticalDivider(modifier = Modifier.height(34.dp), color = colors.cardBorder)
+            VerticalDivider(modifier = Modifier.height(42.dp), color = colors.cardBorder)
 
             Column(
               modifier = Modifier.weight(1f),
@@ -431,32 +401,33 @@ fun HomeScreen(
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
               )
-              Text("Latency", color = colors.textMuted, fontSize = 10.sp)
+              Spacer(Modifier.height(2.dp))
+              Text("Latency", color = colors.textMuted, fontSize = 11.sp)
               if (isConnected) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 LatencySparkline(
                   samples = runtimeState.latencyHistory,
                   modifier = Modifier
-                    .width(50.dp)
-                    .height(10.dp),
+                    .width(54.dp)
+                    .height(11.dp),
                 )
               }
             }
           }
 
-          Spacer(Modifier.height(8.dp))
+          Spacer(Modifier.height(12.dp))
 
           Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             color = colors.cardElevated,
           ) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -468,22 +439,22 @@ fun HomeScreen(
                   imageVector = Icons.Filled.Sync,
                   contentDescription = null,
                   tint = colors.emerald,
-                  modifier = Modifier.size(13.dp),
+                  modifier = Modifier.size(15.dp),
                 )
-                Text("Session", color = colors.textMuted, fontSize = 11.sp)
+                Text("Session", color = colors.textMuted, fontSize = 12.sp)
               }
               Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                   text = "↓ ${formatBytesTotal(runtimeState.totalBytesIn)}",
                   color = colors.textPrimary,
                   fontFamily = JetBrainsMonoFontFamily,
-                  fontSize = 11.sp,
+                  fontSize = 12.sp,
                 )
                 Text(
                   text = "↑ ${formatBytesTotal(runtimeState.totalBytesOut)}",
                   color = colors.textPrimary,
                   fontFamily = JetBrainsMonoFontFamily,
-                  fontSize = 11.sp,
+                  fontSize = 12.sp,
                 )
               }
             }
@@ -491,7 +462,7 @@ fun HomeScreen(
         }
       }
 
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(10.dp))
 
       // Quick Action Row: Split Tunnel & Speed Test
       Row(
@@ -535,14 +506,14 @@ private fun QuickStatusTile(
   val colors = LocalNexoraColors.current
   Surface(
     modifier = modifier
-      .clip(RoundedCornerShape(15.dp))
+      .clip(RoundedCornerShape(18.dp))
       .clickable(onClick = onClick)
       .testTag(testTag),
-    shape = RoundedCornerShape(15.dp),
+    shape = RoundedCornerShape(18.dp),
     color = colors.card,
     border = BorderStroke(1.dp, colors.cardBorder),
   ) {
-    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -552,28 +523,30 @@ private fun QuickStatusTile(
           imageVector = icon,
           contentDescription = title,
           tint = colors.textMuted,
-          modifier = Modifier.size(16.dp),
+          modifier = Modifier.size(18.dp),
         )
         Icon(
           imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
           contentDescription = null,
           tint = colors.textDim,
-          modifier = Modifier.size(16.dp),
+          modifier = Modifier.size(18.dp),
         )
       }
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(8.dp))
       Text(
         text = title,
         color = colors.textMuted,
         style = MaterialTheme.typography.labelMedium,
-        fontSize = 10.sp,
+        fontSize = 10.5.sp,
+        letterSpacing = 0.6.sp,
       )
+      Spacer(Modifier.height(2.dp))
       Text(
         text = value,
         color = colors.textPrimary,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 13.sp,
+        fontSize = 15.sp,
       )
     }
   }

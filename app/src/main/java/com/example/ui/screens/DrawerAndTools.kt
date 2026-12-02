@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SimCard
@@ -118,6 +119,7 @@ fun NexoraDrawerContent(
   onHelpCenterClick: () -> Unit,
   onAboutClick: () -> Unit,
   onDeveloperInfoClick: () -> Unit,
+  onPreviewSplashClick: () -> Unit,
 ) {
   val colors = LocalNexoraColors.current
   Column(
@@ -176,6 +178,7 @@ fun NexoraDrawerContent(
     DrawerRow(Icons.Filled.Refresh, "Reload Configs", onReloadConfigsClick)
     DrawerRow(Icons.AutoMirrored.Filled.HelpOutline, "Help Center", onHelpCenterClick)
     DrawerRow(Icons.Filled.Info, "About", onAboutClick)
+    DrawerRow(Icons.Filled.PlayArrow, "Preview Intro Animation", onPreviewSplashClick)
     DrawerRow(
       icon = Icons.Filled.Person,
       title = "Developer Info",

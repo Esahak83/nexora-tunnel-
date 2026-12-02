@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.nexoratunnel.nxrtkl"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.64"
+    versionCode = 2
+    versionName = "1.0.65"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
