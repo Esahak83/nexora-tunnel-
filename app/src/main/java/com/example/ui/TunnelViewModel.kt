@@ -47,6 +47,7 @@ enum class SubScreen {
   NONE,
   ADD_CONFIG,
   SPLIT_TUNNEL,
+  ROUTE_RULES,
   DIAGNOSTICS,
   HISTORY,
   MY_ACCESS,
@@ -130,66 +131,36 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _updateAvailablePendingReconnect = MutableStateFlow(false)
   val updateAvailablePendingReconnect: StateFlow<Boolean> = _updateAvailablePendingReconnect.asStateFlow()
 
-  private val _pendingAutoConnect = MutableStateFlow(false)
-  val pendingAutoConnect: StateFlow<Boolean> = _pendingAutoConnect.asStateFlow()
-
   private val startupSyncCompleted = AtomicBoolean(false)
   private val tunnelSyncInFlight = AtomicBoolean(false)
   private var lastSuccessfulSyncAtMs = 0L
   private var userManuallyDisconnected = false
+  private var initialHideAnnouncement: Boolean = true
+  private var isInitialStartupSplash: Boolean = true
 
   init {
-    viewModelScope.launch {
-      val splashMinDelay = async { delay(3200L) }
-      val initialSettings = withContext(Dispatchers.IO) {
-        repository.ensureSeeded()
-        repository.settingsFlow.first()
-      }
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.ensureSeeded()
+      val initialSettings = repository.settingsFlow.first()
+      initialHideAnnouncement = initialSettings.hideAnnouncement
       val feedUrl = initialSettings.remoteFeedUrl
 
-      val syncDeferred = async(Dispatchers.IO) {
-        if (feedUrl.isNotBlank() && ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
-          repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
-        } else {
-          null
-        }
-      }
-
-      splashMinDelay.await()
-      _showSplash.value = false
-      if (!initialSettings.hideAnnouncement) {
-        launch {
-          delay(180L)
-          _showAnnouncement.value = true
-        }
-      }
-
-      val syncResult = syncDeferred.await()
-      val syncData = syncResult?.getOrNull()
-      if (syncResult != null && syncResult.isSuccess && syncData != null) {
-        startupSyncCompleted.set(true)
-        lastSuccessfulSyncAtMs = System.currentTimeMillis()
-        if (syncData.configsChanged) {
-          TunnelEngineState.appendLog(
-            "[SYNC] Updated to latest server: ${syncData.latestConfigName ?: "Synced"}",
-            isHighlight = true,
-          )
-          if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
-            _updateAvailablePendingReconnect.value = true
-            _promptReconnectAfterReload.value = true
+      if (feedUrl.isNotBlank() && ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
+        val syncResult = repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
+        val syncData = syncResult.getOrNull()
+        if (syncResult.isSuccess && syncData != null) {
+          startupSyncCompleted.set(true)
+          lastSuccessfulSyncAtMs = System.currentTimeMillis()
+          if (syncData.configsChanged) {
+            TunnelEngineState.appendLog(
+              "[SYNC] Updated to latest server: ${syncData.latestConfigName ?: "Synced"}",
+              isHighlight = true,
+            )
+            if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+              _updateAvailablePendingReconnect.value = true
+              _promptReconnectAfterReload.value = true
+            }
           }
-        }
-      }
-
-      val statusNow = runtimeState.value.status
-      if (
-        !userManuallyDisconnected &&
-        statusNow == ConnectionStatus.DISCONNECTED &&
-        ProtocolProbeEngine.hasActiveInternetConnection(getApplication())
-      ) {
-        val target = findLatestConnectableConfig()
-        if (target != null) {
-          _pendingAutoConnect.value = true
         }
       }
     }
@@ -282,16 +253,21 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun consumeAutoConnectTrigger() {
-    _pendingAutoConnect.value = false
-  }
-
-  fun replaySplashPreview() {
-    if (_showSplash.value) return
-    _showSplash.value = true
-    viewModelScope.launch {
-      delay(3200L)
-      _showSplash.value = false
+  fun onSplashAnimationFinished() {
+    if (!_showSplash.value) return
+    _showSplash.value = false
+    if (isInitialStartupSplash) {
+      isInitialStartupSplash = false
+      viewModelScope.launch {
+        val hideAnnouncement = withContext(Dispatchers.IO) {
+          runCatching { repository.settingsFlow.first().hideAnnouncement }
+            .getOrDefault(initialHideAnnouncement)
+        }
+        if (!hideAnnouncement) {
+          delay(180L)
+          _showAnnouncement.value = true
+        }
+      }
     }
   }
 

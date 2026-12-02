@@ -171,6 +171,17 @@ data class ConnectionSession(
   val avgPingMs: Int,
 )
 
+enum class RouteAction(val label: String) {
+  DIRECT("Direct"),
+  BLOCK("Block"),
+}
+
+data class RouteRule(
+  val id: String = UUID.randomUUID().toString(),
+  val match: String,
+  val action: RouteAction = RouteAction.DIRECT,
+)
+
 data class TunnelSettings(
   val wakeLock: Boolean = true,
   val autoReconnect: Boolean = true,
@@ -185,11 +196,19 @@ data class TunnelSettings(
   val mtu: Int = 1500,
   val dnsServers: String = "8.8.8.8, 8.8.4.4, 1.1.1.1",
   val pingTarget: String = "Default",
+  val pingProbeEnabled: Boolean = true,
+  val pingProbeHttps: Boolean = false,
+  val pingWriteToLogs: Boolean = true,
   val keepalive: String = "Balanced",
   val splitTunnelEnabled: Boolean = false,
+  val splitTunnelMode: String = "Off",
   val splitTunnelPackages: Set<String> = emptySet(),
   val directBlockRule: String = "None",
+  val routeRules: List<RouteRule> = emptyList(),
   val tlsMuxMode: String = "Custom",
+  val tlsFragmentation: Boolean = true,
+  val connectionMux: Boolean = true,
+  val legacyOvpn3: Boolean = false,
   val remoteFeedUrl: String = DEFAULT_REMOTE_FEED_URL,
   val telegramUrl: String = "https://t.me/NexoraZone45",
   val announcementTitle: String = "Announcement",

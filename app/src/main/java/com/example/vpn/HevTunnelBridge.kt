@@ -20,7 +20,7 @@ class HevTunnelBridge(
   fun start(tunPfd: ParcelFileDescriptor, mtu: Int, socksPort: Int) {
     if (running.getAndSet(true)) return
 
-    val safeMtu = mtu.coerceIn(1200, 1600)
+    val safeMtu = mtu.coerceIn(576, 1500)
     val yml = buildString {
       appendLine("tunnel:")
       appendLine("  name: tun0")

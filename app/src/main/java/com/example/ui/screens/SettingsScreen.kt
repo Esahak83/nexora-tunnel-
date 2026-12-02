@@ -2,15 +2,11 @@ package com.example.ui.screens
 
 import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -23,112 +19,81 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallSplit
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AltRoute
 import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.TunnelSettings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import java.io.File
-import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-private enum class EngineDialogType {
+internal enum class SettingsModalType {
   MTU,
   DNS,
-  PING_TARGET,
+  PING_PROBE,
   KEEPALIVE,
-  DIRECT_BLOCK,
-  TLS_MUX,
+  ENGINE_TUNABLES,
 }
 
-val AdminWallpaperPresets = listOf(
-  "Off",
-  "Emerald Matrix",
-  "Obsidian Cyber",
-  "Aurora Pulse",
-  "Midnight Gold",
-)
+val BoyWallpaperPresets = listOf("Boy 1", "Boy 2", "Boy 3", "Boy 4")
+val GirlWallpaperPresets = listOf("Girl 1", "Girl 2", "Girl 3", "Girl 4")
+val BoyGirlWallpaperPresets = listOf("Boy & Girl 1", "Boy & Girl 2", "Boy & Girl 3")
+val NatureWallpaperPresets = listOf("Nature 1", "Nature 2")
+val SolarSystemWallpaperPresets = listOf("Solar System 1", "Solar System 2")
+val AdminWallpaperPresets =
+  BoyWallpaperPresets + GirlWallpaperPresets + BoyGirlWallpaperPresets + NatureWallpaperPresets + SolarSystemWallpaperPresets
 
 @Composable
 fun WallpaperBackdrop(
@@ -145,6 +110,25 @@ fun WallpaperBackdrop(
   }
 
   Box(modifier = modifier) {
+    val presetDrawable = when (wallpaperMode) {
+      "Boy", "Boy 1" -> R.drawable.img_wp_boy_1
+      "Boy 2" -> R.drawable.img_wp_boy_2
+      "Boy 3" -> R.drawable.img_wp_boy_3
+      "Boy 4" -> R.drawable.img_wp_boy_4
+      "Girl", "Girl 1" -> R.drawable.img_wp_girl_1
+      "Girl 2" -> R.drawable.img_wp_girl_2
+      "Girl 3" -> R.drawable.img_wp_girl_3
+      "Girl 4" -> R.drawable.img_wp_girl_4
+      "Boy & Girl", "Boy & Girl 1" -> R.drawable.img_wp_boy_girl
+      "Boy & Girl 2" -> R.drawable.img_wp_boy_girl_2
+      "Boy & Girl 3" -> R.drawable.img_wp_boy_girl_3
+      "Nature", "Nature 1" -> R.drawable.img_wp_nature_1
+      "Nature 2" -> R.drawable.img_wp_nature_2
+      "Solar System", "Solar System 1" -> R.drawable.img_wp_solar_1
+      "Solar System 2" -> R.drawable.img_wp_solar_2
+      else -> null
+    }
+
     if (wallpaperMode == "Gallery" && wallpaperUri.isNotBlank()) {
       val imageModel = remember(wallpaperUri) {
         val file = File(wallpaperUri)
@@ -158,42 +142,137 @@ fun WallpaperBackdrop(
           .fillMaxSize()
           .then(blurModifier),
       )
-    } else if (wallpaperMode != "Off") {
-      Canvas(
+    } else if (presetDrawable != null) {
+      Image(
+        painter = painterResource(id = presetDrawable),
+        contentDescription = "$wallpaperMode Wallpaper",
+        contentScale = ContentScale.Crop,
         modifier = Modifier
           .fillMaxSize()
           .then(blurModifier),
-      ) {
-        val gradientColors = when (wallpaperMode) {
-          "Emerald Matrix" -> listOf(Color(0xFF041C10), Color(0xFF083E24), Color(0xFF020B06))
-          "Obsidian Cyber" -> listOf(Color(0xFF07131B), Color(0xFF0E3440), Color(0xFF04090D))
-          "Aurora Pulse" -> listOf(Color(0xFF081D16), Color(0xFF005C3B), Color(0xFF091423))
-          "Midnight Gold" -> listOf(Color(0xFF171305), Color(0xFF3A2C0A), Color(0xFF080807))
-          else -> listOf(Color(0xFF070B08), Color(0xFF0D1710))
-        }
-        drawRect(brush = Brush.linearGradient(gradientColors))
-        drawCircle(
-          brush = Brush.radialGradient(
-            colors = listOf(gradientColors[1].copy(alpha = 0.7f), Color.Transparent),
-            center = Offset(size.width * 0.25f, size.height * 0.3f),
-            radius = size.maxDimension * 0.6f,
-          ),
-        )
-        drawCircle(
-          brush = Brush.radialGradient(
-            colors = listOf(Color(0xFF00F076).copy(alpha = 0.22f), Color.Transparent),
-            center = Offset(size.width * 0.8f, size.height * 0.75f),
-            radius = size.maxDimension * 0.5f,
-          ),
-        )
-      }
+      )
+    } else if (wallpaperMode != "Off") {
+      ProceduralWallpaperArtwork(
+        mode = wallpaperMode,
+        modifier = Modifier
+          .fillMaxSize()
+          .then(blurModifier),
+      )
     }
+
     if (wallpaperMode != "Off") {
       Box(
         modifier = Modifier
           .fillMaxSize()
-          .background(Color.Black.copy(alpha = dim.coerceIn(0f, 0.9f))),
+          .background(Color.Black.copy(alpha = dim.coerceIn(0f, 0.95f))),
       )
+    }
+  }
+}
+
+@Composable
+private fun ProceduralWallpaperArtwork(
+  mode: String,
+  modifier: Modifier = Modifier,
+) {
+  Canvas(modifier = modifier) {
+    when (mode) {
+      "A Boy In The Night" -> {
+        drawRect(
+          brush = Brush.verticalGradient(
+            listOf(Color(0xFF040814), Color(0xFF0B1C2E), Color(0xFF062C22), Color(0xFF03070A)),
+          ),
+        )
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(Color(0xFF3EF2B6).copy(alpha = 0.28f), Color.Transparent),
+            center = Offset(size.width * 0.72f, size.height * 0.22f),
+            radius = size.minDimension * 0.52f,
+          ),
+        )
+        drawCircle(
+          color = Color(0xFFD6FFF0).copy(alpha = 0.85f),
+          radius = size.minDimension * 0.08f,
+          center = Offset(size.width * 0.72f, size.height * 0.22f),
+        )
+        val hill = Path().apply {
+          moveTo(0f, size.height * 0.78f)
+          quadraticTo(size.width * 0.28f, size.height * 0.64f, size.width * 0.56f, size.height * 0.76f)
+          quadraticTo(size.width * 0.82f, size.height * 0.84f, size.width, size.height * 0.70f)
+          lineTo(size.width, size.height)
+          lineTo(0f, size.height)
+          close()
+        }
+        drawPath(hill, Color(0xFF03080E))
+        // Minimal silhouette standing on hill
+        drawCircle(Color(0xFF020408), radius = size.minDimension * 0.025f, center = Offset(size.width * 0.34f, size.height * 0.61f))
+        drawLine(
+          color = Color(0xFF020408),
+          start = Offset(size.width * 0.34f, size.height * 0.63f),
+          end = Offset(size.width * 0.34f, size.height * 0.73f),
+          strokeWidth = size.minDimension * 0.036f,
+        )
+      }
+      "Animated Nature" -> {
+        drawRect(
+          brush = Brush.linearGradient(
+            listOf(Color(0xFF031812), Color(0xFF0A4730), Color(0xFF0A2438), Color(0xFF020B07)),
+          ),
+        )
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(Color(0xFF00F076).copy(alpha = 0.34f), Color.Transparent),
+            center = Offset(size.width * 0.3f, size.height * 0.28f),
+            radius = size.maxDimension * 0.55f,
+          ),
+        )
+        val ridge1 = Path().apply {
+          moveTo(0f, size.height * 0.62f)
+          quadraticTo(size.width * 0.45f, size.height * 0.52f, size.width, size.height * 0.66f)
+          lineTo(size.width, size.height)
+          lineTo(0f, size.height)
+          close()
+        }
+        drawPath(ridge1, Color(0xFF052218))
+        val ridge2 = Path().apply {
+          moveTo(0f, size.height * 0.76f)
+          quadraticTo(size.width * 0.55f, size.height * 0.68f, size.width, size.height * 0.80f)
+          lineTo(size.width, size.height)
+          lineTo(0f, size.height)
+          close()
+        }
+        drawPath(ridge2, Color(0xFF02100B))
+      }
+      "Dusk" -> {
+        drawRect(
+          brush = Brush.verticalGradient(
+            listOf(Color(0xFF150B24), Color(0xFF3E1C4A), Color(0xFFB44C4A), Color(0xFF140D1B)),
+          ),
+        )
+        drawCircle(
+          brush = Brush.radialGradient(
+            colors = listOf(Color(0xFFFFB26B).copy(alpha = 0.65f), Color.Transparent),
+            center = Offset(size.width * 0.5f, size.height * 0.56f),
+            radius = size.minDimension * 0.45f,
+          ),
+        )
+        val mountain = Path().apply {
+          moveTo(0f, size.height * 0.72f)
+          lineTo(size.width * 0.25f, size.height * 0.58f)
+          lineTo(size.width * 0.52f, size.height * 0.69f)
+          lineTo(size.width * 0.80f, size.height * 0.55f)
+          lineTo(size.width, size.height * 0.68f)
+          lineTo(size.width, size.height)
+          lineTo(0f, size.height)
+          close()
+        }
+        drawPath(mountain, Color(0xFF0E0816))
+      }
+      else -> {
+        drawRect(
+          brush = Brush.linearGradient(listOf(Color(0xFF041C10), Color(0xFF083E24), Color(0xFF020B06))),
+        )
+      }
     }
   }
 }
@@ -203,16 +282,35 @@ fun SettingsScreen(
   settings: TunnelSettings,
   onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
   onOpenSplitTunnel: () -> Unit,
+  onOpenRouteRules: () -> Unit,
+  onShowToast: (String) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalNexoraColors.current
-  var activeDialog by remember { mutableStateOf<EngineDialogType?>(null) }
+  var activeModal by remember { mutableStateOf<SettingsModalType?>(null) }
   var showWallpaperSheet by remember { mutableStateOf(false) }
+
+  val splitSummary = when (settings.splitTunnelMode) {
+    "Exclude" -> "Exclude (${settings.splitTunnelPackages.size})"
+    "Only these" -> "Only these (${settings.splitTunnelPackages.size})"
+    else -> "Off"
+  }
+  val routeSummary = if (settings.routeRules.isEmpty()) {
+    "None"
+  } else {
+    "${settings.routeRules.size} rule${if (settings.routeRules.size == 1) "" else "s"}"
+  }
+  val pingSummary = when {
+    !settings.pingProbeEnabled -> "Disabled"
+    settings.pingTarget.isBlank() || settings.pingTarget.equals("Default", ignoreCase = true) -> "Default"
+    else -> settings.pingTarget
+  }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val compact = maxHeight < 630.dp
     val cardPadV = if (compact) 7.dp else 9.dp
-    val rowGap = if (compact) 6.dp else 8.dp
+    val rowGap = if (compact) 7.dp else 9.dp
+    val sectionGap = ((maxHeight - 600.dp) * 0.08f + 10.dp).coerceIn(8.dp, 14.dp)
 
     Column(
       modifier = Modifier
@@ -220,7 +318,7 @@ fun SettingsScreen(
         .heightIn(min = maxHeight)
         .verticalScroll(rememberScrollState())
         .padding(horizontal = 14.dp)
-        .padding(top = 6.dp, bottom = 6.dp),
+        .padding(top = 8.dp, bottom = 10.dp),
     ) {
       Text(
         text = "Settings",
@@ -230,11 +328,11 @@ fun SettingsScreen(
         fontSize = 22.sp,
       )
 
-      Spacer(modifier = Modifier.weight(0.45f).heightIn(min = 6.dp))
+      Spacer(Modifier.height(sectionGap))
 
-      // CONNECTION section (2x2 uniform height cards)
+      // CONNECTION section (2x2 uniform cards)
       SectionHeader(Icons.Filled.Link, "CONNECTION")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(7.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -299,11 +397,11 @@ fun SettingsScreen(
         )
       }
 
-      Spacer(modifier = Modifier.weight(0.55f).heightIn(min = 8.dp))
+      Spacer(Modifier.height(sectionGap))
 
-      // APPEARANCE section
+      // APPEARANCE section (1x2)
       SectionHeader(Icons.Filled.Palette, "APPEARANCE")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(7.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -376,7 +474,7 @@ fun SettingsScreen(
                 }
               }
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(5.dp))
             Text(
               text = "Switch between the dark and light palettes",
               color = colors.textMuted,
@@ -402,11 +500,11 @@ fun SettingsScreen(
         )
       }
 
-      Spacer(modifier = Modifier.weight(0.55f).heightIn(min = 8.dp))
+      Spacer(Modifier.height(sectionGap))
 
       // ENGINE section
       SectionHeader(Icons.Filled.Memory, "ENGINE")
-      Spacer(Modifier.height(6.dp))
+      Spacer(Modifier.height(7.dp))
       Row(
         modifier = Modifier
           .fillMaxWidth()
@@ -421,7 +519,8 @@ fun SettingsScreen(
           title = "MTU",
           subtitle = "Lower it if pages stall on mobile data",
           value = settings.mtu.toString(),
-          onClick = { activeDialog = EngineDialogType.MTU },
+          onClick = { activeModal = SettingsModalType.MTU },
+          testTag = "setting_mtu",
           verticalPadding = cardPadV,
         )
         EngineTile(
@@ -432,7 +531,8 @@ fun SettingsScreen(
           title = "DNS Servers",
           subtitle = "Resolvers used inside the tunnel, in order",
           value = settings.dnsServers,
-          onClick = { activeDialog = EngineDialogType.DNS },
+          onClick = { activeModal = SettingsModalType.DNS },
+          testTag = "setting_dns_servers",
           verticalPadding = cardPadV,
         )
       }
@@ -450,8 +550,9 @@ fun SettingsScreen(
           icon = Icons.Filled.Speed,
           title = "Ping Target",
           subtitle = "What the latency probe actually requests",
-          value = settings.pingTarget,
-          onClick = { activeDialog = EngineDialogType.PING_TARGET },
+          value = pingSummary,
+          onClick = { activeModal = SettingsModalType.PING_PROBE },
+          testTag = "setting_ping_target",
           verticalPadding = cardPadV,
         )
         EngineTile(
@@ -462,7 +563,8 @@ fun SettingsScreen(
           title = "Keepalive",
           subtitle = "Balance battery drain and idle tunnel drops",
           value = settings.keepalive,
-          onClick = { activeDialog = EngineDialogType.KEEPALIVE },
+          onClick = { activeModal = SettingsModalType.KEEPALIVE },
+          testTag = "setting_keepalive",
           verticalPadding = cardPadV,
         )
       }
@@ -480,8 +582,9 @@ fun SettingsScreen(
           icon = Icons.AutoMirrored.Filled.CallSplit,
           title = "Split Tunnel",
           subtitle = "Choose which apps use the tunnel",
-          value = if (settings.splitTunnelEnabled) "${settings.splitTunnelPackages.size} bypassed" else "Off",
+          value = splitSummary,
           onClick = onOpenSplitTunnel,
+          testTag = "setting_split_tunnel",
           verticalPadding = cardPadV,
         )
         EngineTile(
@@ -491,8 +594,9 @@ fun SettingsScreen(
           icon = Icons.Filled.AltRoute,
           title = "Direct / Block",
           subtitle = "Send domains around the tunnel or drop them",
-          value = settings.directBlockRule,
-          onClick = { activeDialog = EngineDialogType.DIRECT_BLOCK },
+          value = routeSummary,
+          onClick = onOpenRouteRules,
+          testTag = "setting_direct_block",
           verticalPadding = cardPadV,
         )
       }
@@ -503,24 +607,86 @@ fun SettingsScreen(
         title = "TLS & Mux",
         subtitle = "Fragment the ClientHello, reuse connections",
         value = settings.tlsMuxMode,
-        onClick = { activeDialog = EngineDialogType.TLS_MUX },
+        onClick = { activeModal = SettingsModalType.ENGINE_TUNABLES },
+        testTag = "setting_tls_mux",
         verticalPadding = cardPadV,
       )
-
-      Spacer(modifier = Modifier.weight(0.35f).heightIn(min = 4.dp))
     }
   }
 
-  activeDialog?.let { dlg ->
-    EngineEditorDialog(
-      type = dlg,
-      settings = settings,
-      onDismiss = { activeDialog = null },
-      onSave = { transform ->
-        onUpdateSettings(transform)
-        activeDialog = null
+  when (activeModal) {
+    SettingsModalType.MTU -> MtuEditorModal(
+      currentMtu = settings.mtu,
+      onDismiss = { activeModal = null },
+      onSave = { nextMtu ->
+        onUpdateSettings { it.copy(mtu = nextMtu) }
+        activeModal = null
+        onShowToast("MTU updated")
       },
     )
+
+    SettingsModalType.DNS -> DnsServersEditorModal(
+      currentDns = settings.dnsServers,
+      onDismiss = { activeModal = null },
+      onSave = { nextDns, count ->
+        onUpdateSettings { it.copy(dnsServers = nextDns) }
+        activeModal = null
+        onShowToast("DNS updated — $count resolver${if (count == 1) "" else "s"}")
+      },
+    )
+
+    SettingsModalType.PING_PROBE -> PingProbeEditorModal(
+      settings = settings,
+      onDismiss = { activeModal = null },
+      onSave = { enabled, hostOrUrl, overHttps, writeToLogs ->
+        onUpdateSettings {
+          it.copy(
+            pingProbeEnabled = enabled,
+            pingTarget = hostOrUrl,
+            pingProbeHttps = overHttps,
+            pingWriteToLogs = writeToLogs,
+          )
+        }
+        activeModal = null
+        onShowToast("Ping probe updated")
+      },
+    )
+
+    SettingsModalType.KEEPALIVE -> KeepaliveModeBottomSheet(
+      currentMode = settings.keepalive,
+      onDismiss = { activeModal = null },
+      onSelect = { selected ->
+        onUpdateSettings { it.copy(keepalive = selected) }
+        activeModal = null
+      },
+    )
+
+    SettingsModalType.ENGINE_TUNABLES -> EngineTunablesModal(
+      settings = settings,
+      onDismiss = { activeModal = null },
+      onSave = { mtu, tlsFrag, mux, legacyOvpn ->
+        val modeLabel = when {
+          legacyOvpn -> "Custom"
+          tlsFrag && mux -> "Fragment + Mux"
+          tlsFrag -> "TLS Fragment"
+          mux -> "Mux Only"
+          else -> "Standard TLS"
+        }
+        onUpdateSettings {
+          it.copy(
+            mtu = mtu,
+            tlsFragmentation = tlsFrag,
+            connectionMux = mux,
+            legacyOvpn3 = legacyOvpn,
+            tlsMuxMode = modeLabel,
+          )
+        }
+        activeModal = null
+        onShowToast("Engine updated")
+      },
+    )
+
+    null -> Unit
   }
 
   if (showWallpaperSheet) {
@@ -539,378 +705,6 @@ fun SettingsScreen(
         }
         showWallpaperSheet = false
       },
-    )
-  }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun WallpaperModeBottomSheet(
-  settings: TunnelSettings,
-  onDismiss: () -> Unit,
-  onApply: (String, String, Float, Float, Float) -> Unit,
-) {
-  val colors = LocalNexoraColors.current
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-  var draftMode by remember(settings) { mutableStateOf(settings.wallpaperMode) }
-  var draftUri by remember(settings) { mutableStateOf(settings.wallpaperUri) }
-  var draftDim by remember(settings) { mutableFloatStateOf(settings.wallpaperDim) }
-  var draftBlur by remember(settings) { mutableFloatStateOf(settings.wallpaperBlur) }
-  var draftCards by remember(settings) { mutableFloatStateOf(settings.wallpaperCardOpacity) }
-  var adminMenuExpanded by remember { mutableStateOf(false) }
-
-  val galleryPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.PickVisualMedia(),
-  ) { pickedUri ->
-    if (pickedUri != null) {
-      scope.launch {
-        val savedPath = withContext(Dispatchers.IO) {
-          runCatching {
-            val dest = File(context.filesDir, "nexora_wallpaper.jpg")
-            context.contentResolver.openInputStream(pickedUri)?.use { input ->
-              dest.outputStream().use { output -> input.copyTo(output) }
-            }
-            dest.absolutePath
-          }.getOrNull()
-        }
-        if (!savedPath.isNullOrBlank()) {
-          draftUri = savedPath
-          draftMode = "Gallery"
-        }
-      }
-    }
-  }
-
-  ModalBottomSheet(
-    onDismissRequest = onDismiss,
-    sheetState = sheetState,
-    containerColor = colors.card,
-  ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 18.dp)
-        .padding(bottom = 18.dp),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Icon(
-            imageVector = Icons.Filled.Image,
-            contentDescription = null,
-            tint = colors.emerald,
-            modifier = Modifier.size(22.dp),
-          )
-          Text(
-            text = "Wallpaper Mode",
-            color = colors.textPrimary,
-            fontFamily = SpaceGroteskFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 17.sp,
-          )
-        }
-        IconButton(onClick = onDismiss) {
-          Icon(Icons.Filled.Close, contentDescription = "Close", tint = colors.textMuted)
-        }
-      }
-
-      Spacer(Modifier.height(10.dp))
-
-      // Live preview card
-      Surface(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(164.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = colors.cardElevated,
-        border = BorderStroke(1.dp, colors.cardBorder),
-      ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-          if (draftMode != "Off") {
-            WallpaperBackdrop(
-              wallpaperMode = draftMode,
-              wallpaperUri = draftUri,
-              dim = draftDim,
-              blur = draftBlur,
-              modifier = Modifier.fillMaxSize(),
-            )
-          } else {
-            Text(
-              text = "No wallpaper selected",
-              color = colors.textMuted,
-              fontSize = 12.sp,
-              modifier = Modifier.align(Alignment.Center),
-            )
-          }
-
-          Surface(
-            modifier = Modifier
-              .fillMaxWidth()
-              .align(Alignment.BottomCenter)
-              .padding(12.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = colors.card.copy(alpha = draftCards.coerceIn(0.25f, 1f)),
-            border = BorderStroke(1.dp, colors.cardBorder),
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                  modifier = Modifier.size(32.dp),
-                  shape = RoundedCornerShape(8.dp),
-                  color = colors.emeraldContainer,
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.Shield, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
-                  }
-                }
-                Text(
-                  text = "Sample tunnel card",
-                  color = colors.textPrimary,
-                  fontSize = 13.sp,
-                  fontWeight = FontWeight.Medium,
-                )
-              }
-              Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
-            }
-          }
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-
-      // Admin | Gallery buttons
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-      ) {
-        Surface(
-          modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable { adminMenuExpanded = true },
-          shape = RoundedCornerShape(14.dp),
-          color = colors.cardElevated,
-          border = BorderStroke(1.dp, if (draftMode != "Off" && draftMode != "Gallery") colors.emerald else colors.cardBorder),
-        ) {
-          Column(
-            modifier = Modifier.padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Filled.CloudDownload, contentDescription = "Admin", tint = colors.emerald, modifier = Modifier.size(20.dp))
-            Text("Admin", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-          }
-        }
-
-        Surface(
-          modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable {
-              galleryPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
-            .testTag("wallpaper_gallery_button"),
-          shape = RoundedCornerShape(14.dp),
-          color = colors.cardElevated,
-          border = BorderStroke(1.dp, if (draftMode == "Gallery") colors.emerald else colors.cardBorder),
-        ) {
-          Column(
-            modifier = Modifier.padding(vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Icon(Icons.Filled.PhotoLibrary, contentDescription = "Gallery", tint = colors.emerald, modifier = Modifier.size(20.dp))
-            Text("Gallery", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-          }
-        }
-      }
-
-      Spacer(Modifier.height(10.dp))
-
-      Box {
-        Surface(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { adminMenuExpanded = true },
-          shape = RoundedCornerShape(12.dp),
-          color = colors.cardElevated,
-          border = BorderStroke(1.dp, colors.cardBorder),
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 14.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = if (draftMode == "Off" || draftMode == "Gallery") "Admin wallpapers" else draftMode,
-              color = colors.textMuted,
-              fontSize = 13.sp,
-            )
-            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(18.dp))
-          }
-        }
-        DropdownMenu(
-          expanded = adminMenuExpanded,
-          onDismissRequest = { adminMenuExpanded = false },
-        ) {
-          AdminWallpaperPresets.forEach { preset ->
-            DropdownMenuItem(
-              text = { Text(preset) },
-              onClick = {
-                draftMode = preset
-                if (preset != "Gallery") draftUri = ""
-                adminMenuExpanded = false
-              },
-            )
-          }
-        }
-      }
-
-      Spacer(Modifier.height(12.dp))
-
-      // Round circular thumb sliders matching Screenshot 10 (no vertical bar handle)
-      WallpaperSliderRow(
-        icon = Icons.Filled.DarkMode,
-        label = "Dim",
-        value = draftDim,
-        valueRange = 0f..0.9f,
-        onValueChange = { draftDim = it },
-      )
-      WallpaperSliderRow(
-        icon = Icons.Filled.BlurOn,
-        label = "Blur",
-        value = draftBlur,
-        valueRange = 0f..1f,
-        onValueChange = { draftBlur = it },
-      )
-      WallpaperSliderRow(
-        icon = Icons.Filled.Opacity,
-        label = "Cards",
-        value = draftCards,
-        valueRange = 0.25f..1f,
-        onValueChange = { draftCards = it },
-      )
-
-      Spacer(Modifier.height(14.dp))
-
-      Button(
-        onClick = { onApply(draftMode, draftUri, draftDim, draftBlur, draftCards) },
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(50.dp)
-          .testTag("wallpaper_apply_button"),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
-      ) {
-        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("Applied", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-      }
-    }
-  }
-}
-
-@Composable
-private fun WallpaperSliderRow(
-  icon: ImageVector,
-  label: String,
-  value: Float,
-  valueRange: ClosedFloatingPointRange<Float>,
-  onValueChange: (Float) -> Unit,
-) {
-  val colors = LocalNexoraColors.current
-  val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
-
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(34.dp),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    Icon(icon, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(16.dp))
-    Text(
-      text = label,
-      color = colors.textMuted,
-      fontSize = 12.sp,
-      modifier = Modifier.width(42.dp),
-    )
-
-    // Custom circular thumb slider (solid emerald round circle, clean thin track)
-    Canvas(
-      modifier = Modifier
-        .weight(1f)
-        .height(30.dp)
-        .pointerInput(valueRange) {
-          detectTapGestures { offset ->
-            val thumbPx = 8.5.dp.toPx()
-            val usable = (size.width - thumbPx * 2f).coerceAtLeast(1f)
-            val f = ((offset.x - thumbPx) / usable).coerceIn(0f, 1f)
-            onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
-          }
-        }
-        .pointerInput(valueRange) {
-          detectHorizontalDragGestures { change, _ ->
-            change.consume()
-            val thumbPx = 8.5.dp.toPx()
-            val usable = (size.width - thumbPx * 2f).coerceAtLeast(1f)
-            val f = ((change.position.x - thumbPx) / usable).coerceIn(0f, 1f)
-            onValueChange(valueRange.start + f * (valueRange.endInclusive - valueRange.start))
-          }
-        },
-    ) {
-      val thumbRadius = 8.5.dp.toPx()
-      val trackHeight = 3.5.dp.toPx()
-      val usableWidth = (size.width - thumbRadius * 2f).coerceAtLeast(1f)
-      val centerY = size.height / 2f
-      val thumbX = thumbRadius + usableWidth * fraction
-
-      // Inactive track
-      drawRoundRect(
-        color = colors.cardBorder,
-        topLeft = Offset(thumbRadius, centerY - trackHeight / 2f),
-        size = Size(usableWidth, trackHeight),
-        cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
-      )
-
-      // Active green track
-      drawRoundRect(
-        color = colors.emerald,
-        topLeft = Offset(thumbRadius, centerY - trackHeight / 2f),
-        size = Size((thumbX - thumbRadius).coerceAtLeast(0f), trackHeight),
-        cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
-      )
-
-      // Solid round circle thumb
-      drawCircle(
-        color = colors.emerald,
-        radius = thumbRadius,
-        center = Offset(thumbX, centerY),
-      )
-    }
-
-    Text(
-      text = "${(value * 100f).roundToInt()}%",
-      color = colors.textMuted,
-      fontFamily = JetBrainsMonoFontFamily,
-      fontSize = 11.sp,
-      modifier = Modifier.width(36.dp),
     )
   }
 }
@@ -952,13 +746,14 @@ private fun IconBadge(
 }
 
 @Composable
-private fun CompactPillSwitch(
+internal fun CompactPillSwitch(
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
 ) {
   val colors = LocalNexoraColors.current
   Box(
-    modifier = Modifier
+    modifier = modifier
       .width(42.dp)
       .height(24.dp)
       .clip(CircleShape)
@@ -1030,7 +825,7 @@ private fun ConnectionToggleCard(
         Spacer(Modifier.width(4.dp))
         CompactPillSwitch(checked = checked, onCheckedChange = onCheckedChange)
       }
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(5.dp))
       Text(
         text = subtitle,
         color = colors.textMuted,
@@ -1113,110 +908,4 @@ private fun EngineTile(
       )
     }
   }
-}
-
-@Composable
-private fun EngineEditorDialog(
-  type: EngineDialogType,
-  settings: TunnelSettings,
-  onDismiss: () -> Unit,
-  onSave: ((TunnelSettings) -> TunnelSettings) -> Unit,
-) {
-  val colors = LocalNexoraColors.current
-  var inputText by remember(type) {
-    mutableStateOf(
-      when (type) {
-        EngineDialogType.MTU -> settings.mtu.toString()
-        EngineDialogType.DNS -> settings.dnsServers
-        EngineDialogType.PING_TARGET -> settings.pingTarget
-        EngineDialogType.KEEPALIVE -> settings.keepalive
-        EngineDialogType.DIRECT_BLOCK -> settings.directBlockRule
-        EngineDialogType.TLS_MUX -> settings.tlsMuxMode
-      }
-    )
-  }
-
-  val presets = when (type) {
-    EngineDialogType.PING_TARGET -> listOf("Default", "1.1.1.1", "8.8.8.8", "google.com")
-    EngineDialogType.KEEPALIVE -> listOf("Aggressive", "Balanced", "Battery Saver")
-    EngineDialogType.DIRECT_BLOCK -> listOf("None", "Bypass CN/BD", "Block Ads DNS")
-    EngineDialogType.TLS_MUX -> listOf("Custom", "Standard TLS", "Fragment + Mux")
-    else -> emptyList()
-  }
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = colors.card,
-    title = {
-      Text(
-        text = when (type) {
-          EngineDialogType.MTU -> "Configure MTU"
-          EngineDialogType.DNS -> "DNS Servers"
-          EngineDialogType.PING_TARGET -> "Ping Target"
-          EngineDialogType.KEEPALIVE -> "Keepalive Profile"
-          EngineDialogType.DIRECT_BLOCK -> "Direct / Block Rules"
-          EngineDialogType.TLS_MUX -> "TLS & Mux Mode"
-        },
-        color = colors.textPrimary,
-        fontFamily = SpaceGroteskFontFamily,
-      )
-    },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (presets.isNotEmpty()) {
-          presets.forEach { option ->
-            val selected = inputText == option
-            Surface(
-              modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { inputText = option },
-              color = if (selected) colors.emeraldContainer else colors.cardElevated,
-              border = BorderStroke(1.dp, if (selected) colors.emerald else colors.cardBorder),
-              shape = RoundedCornerShape(10.dp),
-            ) {
-              Text(
-                text = option,
-                color = if (selected) colors.emerald else colors.textPrimary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(12.dp),
-              )
-            }
-          }
-        } else {
-          OutlinedTextField(
-            value = inputText,
-            onValueChange = { inputText = if (type == EngineDialogType.MTU) it.filter(Char::isDigit).take(4) else it },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-              keyboardType = if (type == EngineDialogType.MTU) KeyboardType.Number else KeyboardType.Text
-            ),
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = {
-          onSave { cur ->
-            when (type) {
-              EngineDialogType.MTU -> cur.copy(mtu = (inputText.toIntOrNull() ?: 1500).coerceIn(1200, 1600))
-              EngineDialogType.DNS -> cur.copy(dnsServers = inputText.ifBlank { "8.8.8.8, 1.1.1.1" })
-              EngineDialogType.PING_TARGET -> cur.copy(pingTarget = inputText)
-              EngineDialogType.KEEPALIVE -> cur.copy(keepalive = inputText)
-              EngineDialogType.DIRECT_BLOCK -> cur.copy(directBlockRule = inputText)
-              EngineDialogType.TLS_MUX -> cur.copy(tlsMuxMode = inputText)
-            }
-          }
-        },
-        colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
-      ) {
-        Text("Apply", fontWeight = FontWeight.Bold)
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) { Text("Cancel", color = colors.textMuted) }
-    },
-  )
 }

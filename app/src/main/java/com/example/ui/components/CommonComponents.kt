@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +97,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 @Composable
-fun SplashProtectionScreen() {
+fun SplashProtectionScreen(
+  onAnimationFinished: () -> Unit = {},
+) {
   val bgNavy = Color(0xFF060C1A)
   val neonLime = Color(0xFFB6FF00)
   val badgeGreen = DarkNexoraColors.emerald
@@ -107,8 +110,10 @@ fun SplashProtectionScreen() {
   LaunchedEffect(Unit) {
     progressAnim.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 2900, easing = LinearEasing),
+      animationSpec = tween(durationMillis = 2850, easing = LinearEasing),
     )
+    kotlinx.coroutines.delay(180L)
+    onAnimationFinished()
   }
 
   val p = progressAnim.value
@@ -129,229 +134,238 @@ fun SplashProtectionScreen() {
     modifier = Modifier
       .fillMaxSize()
       .background(bgNavy)
-      .padding(horizontal = 24.dp, vertical = 40.dp)
+      .padding(horizontal = 18.dp, vertical = 34.dp)
       .navigationBarsPadding(),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.SpaceBetween,
   ) {
-    Spacer(Modifier.height(36.dp))
+    Spacer(Modifier.height(24.dp))
 
-    Box(
-      modifier = Modifier.size(280.dp),
+    BoxWithConstraints(
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth(),
       contentAlignment = Alignment.Center,
     ) {
-      Canvas(modifier = Modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val cx = w / 2f
-        val cy = h / 2f
+      val logoBoxSize = minOf(maxWidth * 0.92f, maxHeight * 0.78f).coerceIn(290.dp, 360.dp)
 
-        // Exact heraldic shield proportions matching img_nexora_logo & demo video (0.91 W:H ratio)
-        val topPeakY = cy - h * 0.29f
-        val topShoulderY = cy - h * 0.205f
-        val sideX = w * 0.262f
-        val bottomY = cy + h * 0.29f
-
-        val fullShieldPath = Path().apply {
-          moveTo(cx, topPeakY)
-          quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.052f, cx - sideX, topShoulderY)
-          cubicTo(
-            cx - sideX * 1.03f, cy + h * 0.025f,
-            cx - sideX * 0.76f, cy + h * 0.175f,
-            cx, bottomY,
-          )
-          cubicTo(
-            cx + sideX * 0.76f, cy + h * 0.175f,
-            cx + sideX * 1.03f, cy + h * 0.025f,
-            cx + sideX, topShoulderY,
-          )
-          quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.052f, cx, topPeakY)
-          close()
-        }
-
-        val leftHalfPath = Path().apply {
-          moveTo(cx, topPeakY)
-          quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.052f, cx - sideX, topShoulderY)
-          cubicTo(
-            cx - sideX * 1.03f, cy + h * 0.025f,
-            cx - sideX * 0.76f, cy + h * 0.175f,
-            cx, bottomY,
-          )
-        }
-        val rightHalfPath = Path().apply {
-          moveTo(cx, topPeakY)
-          quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.052f, cx + sideX, topShoulderY)
-          cubicTo(
-            cx + sideX * 1.03f, cy + h * 0.025f,
-            cx + sideX * 0.76f, cy + h * 0.175f,
-            cx, bottomY,
-          )
-        }
-
-        val orbitRect = Rect(
-          left = cx - w * 0.45f,
-          top = cy - h * 0.125f,
-          right = cx + w * 0.45f,
-          bottom = cy + h * 0.205f,
-        )
-        val orbitPivot = Offset(cx, cy + h * 0.04f)
-
-        // 1. Back arc of orbital ring behind the shield
-        if (ringProgress > 0.15f) {
-          val backAlpha = ((ringProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
-          rotate(degrees = -22f, pivot = orbitPivot) {
-            val backPath = Path().apply {
-              addArc(orbitRect, startAngleDegrees = 195f, sweepAngleDegrees = 135f)
-            }
-            drawPath(
-              path = backPath,
-              color = neonLime.copy(alpha = 0.22f * backAlpha),
-              style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawPath(
-              path = backPath,
-              color = neonLime.copy(alpha = 0.90f * backAlpha),
-              style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round),
-            )
-          }
-        }
-
-        // 2. Mask shield interior so back orbital arc sits behind the shield
-        drawPath(path = fullShieldPath, color = bgNavy)
-
-        // 3. Draw symmetrical shield outline with sharp architectural corners
-        if (shieldProgress > 0f) {
-          val strokeW = 7.dp.toPx()
-          val glowW = 15.dp.toPx()
-          val leftMeasure = PathMeasure().apply { setPath(leftHalfPath, false) }
-          val rightMeasure = PathMeasure().apply { setPath(rightHalfPath, false) }
-          val leftDrawn = Path()
-          val rightDrawn = Path()
-          leftMeasure.getSegment(0f, leftMeasure.length * shieldProgress, leftDrawn, true)
-          rightMeasure.getSegment(0f, rightMeasure.length * shieldProgress, rightDrawn, true)
-
-          drawPath(
-            path = leftDrawn,
-            color = neonLime.copy(alpha = 0.20f * shieldProgress),
-            style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
-          )
-          drawPath(
-            path = rightDrawn,
-            color = neonLime.copy(alpha = 0.20f * shieldProgress),
-            style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
-          )
-          drawPath(
-            path = leftDrawn,
-            color = neonLime,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
-          )
-          drawPath(
-            path = rightDrawn,
-            color = neonLime,
-            style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
-          )
-        }
-
-        // 4. Front sweeping orbital swoosh ring wrapping across lower-front of shield
-        if (ringProgress > 0f) {
-          rotate(degrees = -22f, pivot = orbitPivot) {
-            val frontArc = Path().apply {
-              addArc(orbitRect, startAngleDegrees = 330f, sweepAngleDegrees = 225f)
-            }
-            val arcMeasure = PathMeasure().apply { setPath(frontArc, false) }
-            val swept = Path()
-            arcMeasure.getSegment(0f, arcMeasure.length * ringProgress, swept, true)
-
-            drawPath(
-              path = swept,
-              color = neonLime.copy(alpha = 0.24f),
-              style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawPath(
-              path = swept,
-              color = neonLime,
-              style = Stroke(width = 6.5.dp.toPx(), cap = StrokeCap.Round),
-            )
-          }
-        }
-
-        // 5. Glowing padlock badge on lower-right curve of the orbital ring
-        if (lockScale > 0f) {
-          val lockCx = cx + w * 0.145f
-          val lockCy = cy + h * 0.148f
-          val s = lockScale
-          val bodyW = 22.dp.toPx() * s
-          val bodyH = 18.dp.toPx() * s
-          val shackleR = 6.4.dp.toPx() * s
-
-          drawCircle(
-            color = bgNavy,
-            radius = 19.dp.toPx() * s,
-            center = Offset(lockCx, lockCy),
-          )
-
-          drawArc(
-            color = neonLime,
-            startAngle = 180f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(lockCx - shackleR, lockCy - bodyH * 0.45f - shackleR * 1.45f),
-            size = Size(shackleR * 2f, shackleR * 2.2f),
-            style = Stroke(width = 3.2.dp.toPx() * s, cap = StrokeCap.Round),
-          )
-
-          drawRoundRect(
-            color = neonLime,
-            topLeft = Offset(lockCx - bodyW / 2f, lockCy - bodyH * 0.30f),
-            size = Size(bodyW, bodyH),
-            cornerRadius = CornerRadius(4.2.dp.toPx() * s, 4.2.dp.toPx() * s),
-          )
-
-          val holeY = lockCy + bodyH * 0.12f
-          drawCircle(
-            color = bgNavy,
-            radius = 2.4.dp.toPx() * s,
-            center = Offset(lockCx, holeY),
-          )
-          drawLine(
-            color = bgNavy,
-            start = Offset(lockCx, holeY),
-            end = Offset(lockCx, holeY + 4.8.dp.toPx() * s),
-            strokeWidth = 2.2.dp.toPx() * s,
-            cap = StrokeCap.Round,
-          )
-        }
-      }
-
-      // 6. Centered "NEXORA / TUNNEL" branding inside shield
-      Column(
-        modifier = Modifier
-          .padding(bottom = 18.dp)
-          .graphicsLayer {
-            alpha = textAlpha
-            scaleX = textScale
-            scaleY = textScale
-          },
-        horizontalAlignment = Alignment.CenterHorizontally,
+      Box(
+        modifier = Modifier.size(logoBoxSize),
+        contentAlignment = Alignment.Center,
       ) {
-        Text(
-          text = "NEXORA",
-          color = neonLime,
-          fontFamily = SpaceGroteskFontFamily,
-          fontWeight = FontWeight.ExtraBold,
-          fontSize = 23.sp,
-          letterSpacing = 2.2.sp,
-          textAlign = TextAlign.Center,
-        )
-        Text(
-          text = "TUNNEL",
-          color = neonLime,
-          fontFamily = SpaceGroteskFontFamily,
-          fontWeight = FontWeight.Bold,
-          fontSize = 21.sp,
-          letterSpacing = 2.4.sp,
-          textAlign = TextAlign.Center,
-        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+          val w = size.width
+          val h = size.height
+          val cx = w / 2f
+          val cy = h / 2f
+
+          // Large bold heraldic shield proportions matching img_nexora_logo & demo video
+          val topPeakY = cy - h * 0.315f
+          val topShoulderY = cy - h * 0.220f
+          val sideX = w * 0.285f
+          val bottomY = cy + h * 0.315f
+
+          val fullShieldPath = Path().apply {
+            moveTo(cx, topPeakY)
+            quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.056f, cx - sideX, topShoulderY)
+            cubicTo(
+              cx - sideX * 1.03f, cy + h * 0.025f,
+              cx - sideX * 0.76f, cy + h * 0.190f,
+              cx, bottomY,
+            )
+            cubicTo(
+              cx + sideX * 0.76f, cy + h * 0.190f,
+              cx + sideX * 1.03f, cy + h * 0.025f,
+              cx + sideX, topShoulderY,
+            )
+            quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.056f, cx, topPeakY)
+            close()
+          }
+
+          val leftHalfPath = Path().apply {
+            moveTo(cx, topPeakY)
+            quadraticTo(cx - sideX * 0.50f, topPeakY + h * 0.056f, cx - sideX, topShoulderY)
+            cubicTo(
+              cx - sideX * 1.03f, cy + h * 0.025f,
+              cx - sideX * 0.76f, cy + h * 0.190f,
+              cx, bottomY,
+            )
+          }
+          val rightHalfPath = Path().apply {
+            moveTo(cx, topPeakY)
+            quadraticTo(cx + sideX * 0.50f, topPeakY + h * 0.056f, cx + sideX, topShoulderY)
+            cubicTo(
+              cx + sideX * 1.03f, cy + h * 0.025f,
+              cx + sideX * 0.76f, cy + h * 0.190f,
+              cx, bottomY,
+            )
+          }
+
+          val orbitRect = Rect(
+            left = cx - w * 0.475f,
+            top = cy - h * 0.132f,
+            right = cx + w * 0.475f,
+            bottom = cy + h * 0.222f,
+          )
+          val orbitPivot = Offset(cx, cy + h * 0.045f)
+
+          // 1. Back arc of orbital ring behind the shield
+          if (ringProgress > 0.15f) {
+            val backAlpha = ((ringProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+            rotate(degrees = -22f, pivot = orbitPivot) {
+              val backPath = Path().apply {
+                addArc(orbitRect, startAngleDegrees = 195f, sweepAngleDegrees = 135f)
+              }
+              drawPath(
+                path = backPath,
+                color = neonLime.copy(alpha = 0.22f * backAlpha),
+                style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round),
+              )
+              drawPath(
+                path = backPath,
+                color = neonLime.copy(alpha = 0.90f * backAlpha),
+                style = Stroke(width = 4.6.dp.toPx(), cap = StrokeCap.Round),
+              )
+            }
+          }
+
+          // 2. Mask shield interior so back orbital arc sits behind the shield
+          drawPath(path = fullShieldPath, color = bgNavy)
+
+          // 3. Draw symmetrical shield outline with sharp architectural corners
+          if (shieldProgress > 0f) {
+            val strokeW = 8.dp.toPx()
+            val glowW = 16.dp.toPx()
+            val leftMeasure = PathMeasure().apply { setPath(leftHalfPath, false) }
+            val rightMeasure = PathMeasure().apply { setPath(rightHalfPath, false) }
+            val leftDrawn = Path()
+            val rightDrawn = Path()
+            leftMeasure.getSegment(0f, leftMeasure.length * shieldProgress, leftDrawn, true)
+            rightMeasure.getSegment(0f, rightMeasure.length * shieldProgress, rightDrawn, true)
+
+            drawPath(
+              path = leftDrawn,
+              color = neonLime.copy(alpha = 0.20f * shieldProgress),
+              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+            )
+            drawPath(
+              path = rightDrawn,
+              color = neonLime.copy(alpha = 0.20f * shieldProgress),
+              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+            )
+            drawPath(
+              path = leftDrawn,
+              color = neonLime,
+              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+            )
+            drawPath(
+              path = rightDrawn,
+              color = neonLime,
+              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+            )
+          }
+
+          // 4. Front sweeping orbital swoosh ring wrapping across lower-front of shield
+          if (ringProgress > 0f) {
+            rotate(degrees = -22f, pivot = orbitPivot) {
+              val frontArc = Path().apply {
+                addArc(orbitRect, startAngleDegrees = 330f, sweepAngleDegrees = 225f)
+              }
+              val arcMeasure = PathMeasure().apply { setPath(frontArc, false) }
+              val swept = Path()
+              arcMeasure.getSegment(0f, arcMeasure.length * ringProgress, swept, true)
+
+              drawPath(
+                path = swept,
+                color = neonLime.copy(alpha = 0.24f),
+                style = Stroke(width = 15.dp.toPx(), cap = StrokeCap.Round),
+              )
+              drawPath(
+                path = swept,
+                color = neonLime,
+                style = Stroke(width = 7.4.dp.toPx(), cap = StrokeCap.Round),
+              )
+            }
+          }
+
+          // 5. Glowing padlock badge on lower-right curve of the orbital ring
+          if (lockScale > 0f) {
+            val lockCx = cx + w * 0.160f
+            val lockCy = cy + h * 0.160f
+            val s = lockScale
+            val bodyW = 25.dp.toPx() * s
+            val bodyH = 20.5.dp.toPx() * s
+            val shackleR = 7.2.dp.toPx() * s
+
+            drawCircle(
+              color = bgNavy,
+              radius = 22.dp.toPx() * s,
+              center = Offset(lockCx, lockCy),
+            )
+
+            drawArc(
+              color = neonLime,
+              startAngle = 180f,
+              sweepAngle = 180f,
+              useCenter = false,
+              topLeft = Offset(lockCx - shackleR, lockCy - bodyH * 0.45f - shackleR * 1.45f),
+              size = Size(shackleR * 2f, shackleR * 2.2f),
+              style = Stroke(width = 3.6.dp.toPx() * s, cap = StrokeCap.Round),
+            )
+
+            drawRoundRect(
+              color = neonLime,
+              topLeft = Offset(lockCx - bodyW / 2f, lockCy - bodyH * 0.30f),
+              size = Size(bodyW, bodyH),
+              cornerRadius = CornerRadius(4.6.dp.toPx() * s, 4.6.dp.toPx() * s),
+            )
+
+            val holeY = lockCy + bodyH * 0.12f
+            drawCircle(
+              color = bgNavy,
+              radius = 2.6.dp.toPx() * s,
+              center = Offset(lockCx, holeY),
+            )
+            drawLine(
+              color = bgNavy,
+              start = Offset(lockCx, holeY),
+              end = Offset(lockCx, holeY + 5.2.dp.toPx() * s),
+              strokeWidth = 2.4.dp.toPx() * s,
+              cap = StrokeCap.Round,
+            )
+          }
+        }
+
+        // 6. Centered "NEXORA / TUNNEL" branding inside shield
+        Column(
+          modifier = Modifier
+            .padding(bottom = 20.dp)
+            .graphicsLayer {
+              alpha = textAlpha
+              scaleX = textScale
+              scaleY = textScale
+            },
+          horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+            text = "NEXORA",
+            color = neonLime,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 27.sp,
+            letterSpacing = 2.4.sp,
+            textAlign = TextAlign.Center,
+          )
+          Text(
+            text = "TUNNEL",
+            color = neonLime,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 24.sp,
+            letterSpacing = 2.6.sp,
+            textAlign = TextAlign.Center,
+          )
+        }
       }
     }
 
@@ -370,12 +384,18 @@ fun SplashProtectionScreen() {
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.Filled.Shield,
-            contentDescription = null,
-            tint = badgeGreen,
-            modifier = Modifier.size(18.dp),
-          )
+          Canvas(modifier = Modifier.size(16.dp)) {
+            val w = size.width
+            val h = size.height
+            val tinyShield = Path().apply {
+              moveTo(w * 0.5f, h * 0.06f)
+              lineTo(w * 0.90f, h * 0.22f)
+              cubicTo(w * 0.90f, h * 0.58f, w * 0.72f, h * 0.82f, w * 0.5f, h * 0.95f)
+              cubicTo(w * 0.28f, h * 0.82f, w * 0.10f, h * 0.58f, w * 0.10f, h * 0.22f)
+              close()
+            }
+            drawPath(path = tinyShield, color = badgeGreen)
+          }
           Text(
             text = stringResource(R.string.protection_badge),
             color = badgeGreen,
@@ -821,10 +841,10 @@ fun ProtocolChip(text: String, kind: Int = 0) {
     Text(
       text = text,
       color = textColor,
-      fontSize = 10.5.sp,
+      fontSize = 9.5.sp,
       fontWeight = FontWeight.SemiBold,
       fontFamily = SpaceGroteskFontFamily,
-      modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp),
+      modifier = Modifier.padding(horizontal = 8.5.dp, vertical = 2.5.dp),
     )
   }
 }

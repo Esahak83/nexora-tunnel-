@@ -28,20 +28,24 @@ import org.json.JSONObject
 
 class TunnelRepository(
   private val context: Context,
-  private val db: NexoraDatabase = NexoraDatabase.getInstance(context),
-  private val settingsStore: SettingsDataStore = SettingsDataStore(context),
+  dbOverride: NexoraDatabase? = null,
+  settingsStoreOverride: SettingsDataStore? = null,
 ) {
-  private val configDao = db.configDao()
-  private val historyDao = db.historyDao()
+  private val db: NexoraDatabase by lazy { dbOverride ?: NexoraDatabase.getInstance(context) }
+  private val settingsStore: SettingsDataStore by lazy { settingsStoreOverride ?: SettingsDataStore(context) }
+  private val configDao by lazy { db.configDao() }
+  private val historyDao by lazy { db.historyDao() }
 
-  private val httpClient = OkHttpClient.Builder()
-    .connectTimeout(8, TimeUnit.SECONDS)
-    .readTimeout(10, TimeUnit.SECONDS)
-    .build()
+  private val httpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+      .connectTimeout(8, TimeUnit.SECONDS)
+      .readTimeout(10, TimeUnit.SECONDS)
+      .build()
+  }
 
-  val configsFlow: Flow<List<TunnelConfig>> = configDao.observeAllConfigs()
-  val historyFlow: Flow<List<ConnectionSession>> = historyDao.observeHistory()
-  val settingsFlow: Flow<TunnelSettings> = settingsStore.settingsFlow
+  val configsFlow: Flow<List<TunnelConfig>> get() = configDao.observeAllConfigs()
+  val historyFlow: Flow<List<ConnectionSession>> get() = historyDao.observeHistory()
+  val settingsFlow: Flow<TunnelSettings> get() = settingsStore.settingsFlow
 
   suspend fun ensureSeeded() {
     val existing = configDao.getAllConfigsOnce()

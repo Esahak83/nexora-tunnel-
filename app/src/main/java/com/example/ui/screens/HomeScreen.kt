@@ -89,7 +89,7 @@ fun HomeScreen(
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     val minHeight = maxHeight
-    val dialSize = minOf(maxWidth * 0.56f, maxHeight * 0.305f).coerceIn(184.dp, 226.dp)
+    val dialSize = minOf(maxWidth * 0.49f, maxHeight * 0.265f).coerceIn(168.dp, 196.dp)
 
     Column(
       modifier = Modifier
@@ -202,7 +202,7 @@ fun HomeScreen(
         dialSize = dialSize,
       )
 
-      Spacer(Modifier.height(14.dp))
+      Spacer(Modifier.height(12.dp))
 
       Text(
         text = when {
@@ -213,22 +213,22 @@ fun HomeScreen(
         color = if (isConnected) colors.emerald else colors.textMuted,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 12.sp,
-        letterSpacing = 2.6.sp,
+        fontSize = 11.sp,
+        letterSpacing = 2.4.sp,
       )
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(3.dp))
       Text(
         text = formatDuration(runtimeState.elapsedSeconds),
         color = if (isConnected) colors.textPrimary else colors.textMuted,
         fontFamily = JetBrainsMonoFontFamily,
-        fontSize = 26.sp,
-        letterSpacing = 2.8.sp,
+        fontSize = 24.sp,
+        letterSpacing = 2.6.sp,
       )
-      Spacer(Modifier.height(3.dp))
+      Spacer(Modifier.height(2.dp))
       Text(
         text = activeConfig?.name ?: "No server selected",
         color = colors.textMuted,
-        fontSize = 13.sp,
+        fontSize = 12.5.sp,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
@@ -239,28 +239,28 @@ fun HomeScreen(
       Surface(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(18.dp))
+          .clip(RoundedCornerShape(16.dp))
           .clickable(onClick = onSelectServerClick)
           .testTag("active_tunnel_card"),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.cardBorder),
       ) {
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             Surface(
-              modifier = Modifier.size(48.dp),
-              shape = RoundedCornerShape(13.dp),
+              modifier = Modifier.size(42.dp),
+              shape = RoundedCornerShape(11.dp),
               color = colors.emeraldContainer,
               border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
             ) {
@@ -268,14 +268,14 @@ fun HomeScreen(
                 if (activeConfig != null) {
                   CountryFlagBadge(
                     countryCode = activeConfig.countryCode.ifBlank { "BD" },
-                    fontSize = 22.sp,
+                    fontSize = 20.sp,
                   )
                 } else {
                   Icon(
                     imageVector = Icons.Filled.Public,
                     contentDescription = null,
                     tint = colors.textMuted,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                   )
                 }
               }
@@ -285,17 +285,17 @@ fun HomeScreen(
                 text = "ACTIVE TUNNEL",
                 color = colors.textMuted,
                 style = MaterialTheme.typography.labelMedium,
-                fontSize = 10.5.sp,
-                letterSpacing = 0.8.sp,
+                fontSize = 10.sp,
+                letterSpacing = 0.7.sp,
               )
-              Spacer(Modifier.height(2.dp))
+              Spacer(Modifier.height(1.dp))
               Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                   text = activeConfig?.name ?: "Select Config",
                   color = colors.textPrimary,
                   fontFamily = SpaceGroteskFontFamily,
                   fontWeight = FontWeight.Bold,
-                  fontSize = 16.sp,
+                  fontSize = 14.5.sp,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                 )
@@ -303,11 +303,11 @@ fun HomeScreen(
                   imageVector = Icons.Filled.KeyboardArrowDown,
                   contentDescription = "Change Server",
                   tint = colors.emerald,
-                  modifier = Modifier.size(20.dp),
+                  modifier = Modifier.size(18.dp),
                 )
               }
-              Spacer(Modifier.height(6.dp))
-              Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+              Spacer(Modifier.height(4.dp))
+              Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 (activeConfig?.protocolChips() ?: listOf("SSH", "UDP", "DNSTT")).take(3).forEachIndexed { idx, chip ->
                   ProtocolChip(text = chip, kind = idx)
                 }
@@ -317,29 +317,29 @@ fun HomeScreen(
 
           Column(horizontalAlignment = Alignment.End) {
             SignalBars(active = isConnected || (activeConfig?.lastPingMs ?: -1) > 0)
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
             val shownPing = runtimeState.latencyMs ?: activeConfig?.lastPingMs?.takeIf { it > 0 }
             Text(
               text = if (shownPing != null) "$shownPing ms" else "-",
               color = if (isConnected) colors.emerald else colors.textMuted,
               fontFamily = JetBrainsMonoFontFamily,
               fontWeight = FontWeight.SemiBold,
-              fontSize = 12.sp,
+              fontSize = 11.sp,
             )
           }
         }
       }
 
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(8.dp))
 
       // Live Speed & Latency + Session Card
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.card,
         border = BorderStroke(1.dp, colors.cardBorder),
       ) {
-        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -352,21 +352,21 @@ fun HomeScreen(
                 imageVector = Icons.Filled.ArrowDownward,
                 contentDescription = null,
                 tint = if (isConnected) colors.emerald else colors.textDim,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
               )
-              Spacer(Modifier.height(4.dp))
+              Spacer(Modifier.height(2.dp))
               Text(
                 text = formatBytesSpeed(runtimeState.downloadBps),
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
               )
-              Spacer(Modifier.height(2.dp))
-              Text("Download", color = colors.textMuted, fontSize = 11.sp)
+              Spacer(Modifier.height(1.dp))
+              Text("Download", color = colors.textMuted, fontSize = 10.sp)
             }
 
-            VerticalDivider(modifier = Modifier.height(42.dp), color = colors.cardBorder)
+            VerticalDivider(modifier = Modifier.height(36.dp), color = colors.cardBorder)
 
             Column(
               modifier = Modifier.weight(1f),
@@ -376,21 +376,21 @@ fun HomeScreen(
                 imageVector = Icons.Filled.ArrowUpward,
                 contentDescription = null,
                 tint = if (isConnected) colors.emerald else colors.textDim,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(14.dp),
               )
-              Spacer(Modifier.height(4.dp))
+              Spacer(Modifier.height(2.dp))
               Text(
                 text = formatBytesSpeed(runtimeState.uploadBps),
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
               )
-              Spacer(Modifier.height(2.dp))
-              Text("Upload", color = colors.textMuted, fontSize = 11.sp)
+              Spacer(Modifier.height(1.dp))
+              Text("Upload", color = colors.textMuted, fontSize = 10.sp)
             }
 
-            VerticalDivider(modifier = Modifier.height(42.dp), color = colors.cardBorder)
+            VerticalDivider(modifier = Modifier.height(36.dp), color = colors.cardBorder)
 
             Column(
               modifier = Modifier.weight(1f),
@@ -401,60 +401,60 @@ fun HomeScreen(
                 color = colors.textPrimary,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
               )
-              Spacer(Modifier.height(2.dp))
-              Text("Latency", color = colors.textMuted, fontSize = 11.sp)
+              Spacer(Modifier.height(1.dp))
+              Text("Latency", color = colors.textMuted, fontSize = 10.sp)
               if (isConnected) {
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 LatencySparkline(
                   samples = runtimeState.latencyHistory,
                   modifier = Modifier
-                    .width(54.dp)
-                    .height(11.dp),
+                    .width(50.dp)
+                    .height(10.dp),
                 )
               }
             }
           }
 
-          Spacer(Modifier.height(12.dp))
+          Spacer(Modifier.height(8.dp))
 
           Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = colors.cardElevated,
           ) {
             Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
               horizontalArrangement = Arrangement.SpaceBetween,
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
               ) {
                 Icon(
                   imageVector = Icons.Filled.Sync,
                   contentDescription = null,
                   tint = colors.emerald,
-                  modifier = Modifier.size(15.dp),
+                  modifier = Modifier.size(13.dp),
                 )
-                Text("Session", color = colors.textMuted, fontSize = 12.sp)
+                Text("Session", color = colors.textMuted, fontSize = 11.sp)
               }
-              Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+              Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                   text = "↓ ${formatBytesTotal(runtimeState.totalBytesIn)}",
                   color = colors.textPrimary,
                   fontFamily = JetBrainsMonoFontFamily,
-                  fontSize = 12.sp,
+                  fontSize = 11.sp,
                 )
                 Text(
                   text = "↑ ${formatBytesTotal(runtimeState.totalBytesOut)}",
                   color = colors.textPrimary,
                   fontFamily = JetBrainsMonoFontFamily,
-                  fontSize = 12.sp,
+                  fontSize = 11.sp,
                 )
               }
             }
@@ -462,7 +462,7 @@ fun HomeScreen(
         }
       }
 
-      Spacer(Modifier.height(10.dp))
+      Spacer(Modifier.height(8.dp))
 
       // Quick Action Row: Split Tunnel & Speed Test
       Row(
@@ -473,7 +473,11 @@ fun HomeScreen(
           modifier = Modifier.weight(1f),
           icon = Icons.AutoMirrored.Filled.CallSplit,
           title = "SPLIT TUNNEL",
-          value = if (settings.splitTunnelEnabled) "${settings.splitTunnelPackages.size} Apps" else "Off",
+          value = when (settings.splitTunnelMode) {
+            "Exclude" -> "Exclude (${settings.splitTunnelPackages.size})"
+            "Only these" -> "Only (${settings.splitTunnelPackages.size})"
+            else -> "Off"
+          },
           onClick = onSplitTunnelClick,
           testTag = "home_split_tunnel_card",
         )
@@ -506,14 +510,14 @@ private fun QuickStatusTile(
   val colors = LocalNexoraColors.current
   Surface(
     modifier = modifier
-      .clip(RoundedCornerShape(18.dp))
+      .clip(RoundedCornerShape(16.dp))
       .clickable(onClick = onClick)
       .testTag(testTag),
-    shape = RoundedCornerShape(18.dp),
+    shape = RoundedCornerShape(16.dp),
     color = colors.card,
     border = BorderStroke(1.dp, colors.cardBorder),
   ) {
-    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -523,30 +527,30 @@ private fun QuickStatusTile(
           imageVector = icon,
           contentDescription = title,
           tint = colors.textMuted,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
         Icon(
           imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
           contentDescription = null,
           tint = colors.textDim,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
       }
-      Spacer(Modifier.height(8.dp))
+      Spacer(Modifier.height(5.dp))
       Text(
         text = title,
         color = colors.textMuted,
         style = MaterialTheme.typography.labelMedium,
-        fontSize = 10.5.sp,
-        letterSpacing = 0.6.sp,
+        fontSize = 10.sp,
+        letterSpacing = 0.5.sp,
       )
-      Spacer(Modifier.height(2.dp))
+      Spacer(Modifier.height(1.dp))
       Text(
         text = value,
         color = colors.textPrimary,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 15.sp,
+        fontSize = 13.5.sp,
       )
     }
   }

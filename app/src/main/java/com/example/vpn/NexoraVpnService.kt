@@ -22,6 +22,7 @@ import com.example.data.NexoraDatabase
 import com.example.data.ProtocolEngine
 import com.example.data.SettingsDataStore
 import com.example.data.TunnelConfig
+import com.example.data.TunnelSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -178,6 +179,12 @@ class NexoraVpnService : VpnService() {
         TunnelEngineState.appendLog(msg, isError = isErr, isHighlight = isConnectPhaseHighlight)
       }
 
+      if (settings.splitTunnelMode != "Off" && settings.splitTunnelPackages.isEmpty()) {
+        val listType = if (settings.splitTunnelMode == "Exclude") "exclude" else "include"
+        failAndStop("Pick at least one app — Split Tunnel $listType list is empty")
+        return@launch
+      }
+
       val primaryDns = settings.dnsServers.split(",")
         .map { it.trim() }
         .firstOrNull { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) }
@@ -190,6 +197,7 @@ class NexoraVpnService : VpnService() {
             val engine = SingBoxV2RayEngine(
               context = applicationContext,
               config = config,
+              settings = settings,
               vpnService = this@NexoraVpnService,
               onLog = logSink,
             )
@@ -223,7 +231,7 @@ class NexoraVpnService : VpnService() {
         mtu = settings.mtu,
         dnsList = settings.dnsServers,
         bypassLan = settings.bypassLan,
-        splitEnabled = settings.splitTunnelEnabled,
+        splitMode = settings.splitTunnelMode,
         splitPackages = settings.splitTunnelPackages,
       )
       if (tunPfd == null) {
@@ -267,7 +275,7 @@ class NexoraVpnService : VpnService() {
       )
       updateNotification("Connected • ${config.name}")
 
-      startTelemetryLoop(config, socksPort)
+      startTelemetryLoop(config, settings, socksPort)
     }
   }
 
@@ -276,13 +284,13 @@ class NexoraVpnService : VpnService() {
     mtu: Int,
     dnsList: String,
     bypassLan: Boolean,
-    splitEnabled: Boolean,
+    splitMode: String,
     splitPackages: Set<String>,
   ): ParcelFileDescriptor? {
     return try {
       val builder = Builder()
         .setSession("NEXORA TUNNEL - ${config.name}")
-        .setMtu(mtu.coerceIn(1200, 1600))
+        .setMtu(mtu.coerceIn(576, 1500))
         .addAddress("10.0.0.2", 24)
         .addRoute("0.0.0.0", 0)
 
@@ -302,11 +310,19 @@ class NexoraVpnService : VpnService() {
       resolvers.forEach { dns -> builder.addDnsServer(dns) }
 
       try {
-        builder.addDisallowedApplication(packageName)
-        if (splitEnabled) {
+        if (splitMode == "Only these" && splitPackages.isNotEmpty()) {
           splitPackages.forEach { pkg ->
             if (pkg != packageName) {
-              runCatching { builder.addDisallowedApplication(pkg) }
+              runCatching { builder.addAllowedApplication(pkg) }
+            }
+          }
+        } else {
+          builder.addDisallowedApplication(packageName)
+          if (splitMode == "Exclude") {
+            splitPackages.forEach { pkg ->
+              if (pkg != packageName) {
+                runCatching { builder.addDisallowedApplication(pkg) }
+              }
             }
           }
         }
@@ -323,9 +339,14 @@ class NexoraVpnService : VpnService() {
     }
   }
 
-  private fun startTelemetryLoop(config: TunnelConfig, socksPort: Int) {
+  private fun startTelemetryLoop(config: TunnelConfig, settings: TunnelSettings, socksPort: Int) {
     val pingInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     val pingSamples = ArrayDeque<Int>()
+    val probeIntervalSec = when (settings.keepalive) {
+      "Aggressive" -> 5L
+      "Battery Saver" -> 20L
+      else -> 10L
+    }
     statsLoopJob = serviceScope.launch {
       val uid = android.os.Process.myUid()
       var prevTunRx = 0L
@@ -382,10 +403,14 @@ class NexoraVpnService : VpnService() {
           }
         }
 
-        if (tick % 10L == 0L && pingInFlight.compareAndSet(false, true)) {
+        if (settings.pingProbeEnabled && tick % probeIntervalSec == 0L && pingInFlight.compareAndSet(false, true)) {
           serviceScope.launch {
             try {
-              val httpProbe = probeHttp204OverSocks5(socksPort)
+              val httpProbe = probeHttp204OverSocks5(
+                socksPort = socksPort,
+                rawTarget = settings.pingTarget,
+                useHttps = settings.pingProbeHttps,
+              )
               val measured = httpProbe?.first ?: if (config.tunnelOverDns) {
                 activeSsh?.currentDnsttRttMs() ?: -1
               } else {
@@ -398,7 +423,9 @@ class NexoraVpnService : VpnService() {
                   pingSamples.average().toInt().coerceAtLeast(1)
                 }
                 val label = httpProbe?.second ?: "SlowDNS RTT"
-                TunnelEngineState.appendLog("Ping $measured ms (avg $avgMs ms) • $label")
+                if (settings.pingWriteToLogs) {
+                  TunnelEngineState.appendLog("Ping $measured ms (avg $avgMs ms) • $label")
+                }
                 TunnelEngineState.update { current ->
                   current.copy(
                     latencyMs = measured,
@@ -435,8 +462,23 @@ class NexoraVpnService : VpnService() {
     }
   }
 
-  private fun probeHttp204OverSocks5(socksPort: Int): Pair<Int, String>? {
+  private fun probeHttp204OverSocks5(
+    socksPort: Int,
+    rawTarget: String,
+    useHttps: Boolean,
+  ): Pair<Int, String>? {
     if (socksPort <= 0) return null
+    val cleaned = rawTarget.trim()
+      .takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) }
+      ?: "connectivitycheck.gstatic.com/generate_204"
+    val isHttps = cleaned.startsWith("https://", ignoreCase = true) || useHttps
+    val withoutScheme = cleaned.removePrefix("https://").removePrefix("http://")
+    val hostPortPart = withoutScheme.substringBefore("/")
+    val pathPart = "/" + withoutScheme.substringAfter("/", "generate_204").ifBlank { "" }
+    val targetHost = hostPortPart.substringBefore(":").ifBlank { "connectivitycheck.gstatic.com" }
+    val targetPort = hostPortPart.substringAfter(":", "").toIntOrNull()
+      ?: if (isHttps) 443 else 80
+
     val sock = java.net.Socket()
     return try {
       sock.soTimeout = 6000
@@ -450,14 +492,14 @@ class NexoraVpnService : VpnService() {
       val greet = ByteArray(2)
       if (inp.read(greet) < 2 || greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return null
 
-      // SOCKS5 CONNECT connectivitycheck.gstatic.com:80
-      val host = "connectivitycheck.gstatic.com".toByteArray(Charsets.US_ASCII)
-      val req = ByteArray(4 + 1 + host.size + 2)
+      // SOCKS5 CONNECT targetHost:targetPort
+      val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
+      val req = ByteArray(4 + 1 + hostBytes.size + 2)
       req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03
-      req[4] = host.size.toByte()
-      System.arraycopy(host, 0, req, 5, host.size)
-      req[5 + host.size] = 0x00
-      req[6 + host.size] = 80.toByte()
+      req[4] = hostBytes.size.toByte()
+      System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
+      req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+      req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
       val t0 = System.currentTimeMillis()
       out.write(req)
       out.flush()
@@ -465,9 +507,20 @@ class NexoraVpnService : VpnService() {
       val rep = ByteArray(10)
       if (inp.read(rep) < 4 || rep[1] != 0x00.toByte()) return null
 
-      out.write("GET /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-      out.flush()
-      val statusLine = inp.bufferedReader().readLine().orEmpty()
+      val streamSocket: java.net.Socket = if (isHttps) {
+        val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+        (sslFactory.createSocket(sock, targetHost, targetPort, true) as javax.net.ssl.SSLSocket).apply {
+          soTimeout = 6000
+          startHandshake()
+        }
+      } else {
+        sock
+      }
+      val httpOut = streamSocket.getOutputStream()
+      val httpIn = streamSocket.getInputStream()
+      httpOut.write("GET $pathPart HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+      httpOut.flush()
+      val statusLine = httpIn.bufferedReader().readLine().orEmpty()
       val rtt = (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
       if (statusLine.startsWith("HTTP/")) {
         val statusText = statusLine.substringAfter(" ").trim().ifBlank { "204 No Content" }

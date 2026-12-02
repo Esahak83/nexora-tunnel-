@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,6 +82,7 @@ import com.example.ui.screens.InfoToolDialog
 import com.example.ui.screens.LogsScreen
 import com.example.ui.screens.MyAccessScreen
 import com.example.ui.screens.NexoraDrawerContent
+import com.example.ui.screens.RouteRulesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpeedTestDialog
 import com.example.ui.screens.SplitTunnelScreen
@@ -89,6 +91,7 @@ import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.NexoraTheme
 import com.example.ui.theme.SpaceGroteskFontFamily
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -106,11 +109,50 @@ class MainActivity : ComponentActivity() {
 private fun NexoraRootApp(
   viewModel: TunnelViewModel = viewModel(),
 ) {
+  val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
+  var mountMainContent by remember { mutableStateOf(!showSplash) }
+
+  LaunchedEffect(Unit) {
+    if (!mountMainContent) {
+      withFrameNanos { }
+      delay(120L)
+      mountMainContent = true
+    }
+  }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color(0xFF060C1A)),
+  ) {
+    if (mountMainContent) {
+      NexoraMainShell(
+        viewModel = viewModel,
+        showSplash = showSplash,
+      )
+    }
+
+    AnimatedVisibility(
+      visible = showSplash,
+      enter = EnterTransition.None,
+      exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+    ) {
+      SplashProtectionScreen(
+        onAnimationFinished = viewModel::onSplashAnimationFinished,
+      )
+    }
+  }
+}
+
+@Composable
+private fun NexoraMainShell(
+  viewModel: TunnelViewModel,
+  showSplash: Boolean,
+) {
   val settings by viewModel.settings.collectAsStateWithLifecycle()
   val configs by viewModel.configs.collectAsStateWithLifecycle()
   val history by viewModel.history.collectAsStateWithLifecycle()
   val runtimeState by viewModel.runtimeState.collectAsStateWithLifecycle()
-  val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
   val showAnnouncement by viewModel.showAnnouncement.collectAsStateWithLifecycle()
   val currentTab by viewModel.currentTab.collectAsStateWithLifecycle()
   val subScreen by viewModel.subScreen.collectAsStateWithLifecycle()
@@ -127,7 +169,6 @@ private fun NexoraRootApp(
   val isAdminUnlocked by viewModel.isAdminUnlocked.collectAsStateWithLifecycle()
   val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
   val promptReconnect by viewModel.promptReconnectAfterReload.collectAsStateWithLifecycle()
-  val pendingAutoConnect by viewModel.pendingAutoConnect.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -205,37 +246,6 @@ private fun NexoraRootApp(
         runCatching { vpnPermissionLauncher.launch(prepareIntent) }
           .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
       }
-    }
-  }
-
-  val startAutoConnectFlow: () -> Unit = {
-    if (runtimeState.status == com.example.data.ConnectionStatus.DISCONNECTED) {
-      if (
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-        PackageManager.PERMISSION_GRANTED
-      ) {
-        runCatching {
-          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }.onFailure {
-          viewModel.connectIfDisconnected { prepareIntent ->
-            runCatching { vpnPermissionLauncher.launch(prepareIntent) }
-              .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
-          }
-        }
-      } else {
-        viewModel.connectIfDisconnected { prepareIntent ->
-          runCatching { vpnPermissionLauncher.launch(prepareIntent) }
-            .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
-        }
-      }
-    }
-  }
-
-  LaunchedEffect(pendingAutoConnect, showSplash) {
-    if (pendingAutoConnect && !showSplash) {
-      viewModel.consumeAutoConnectTrigger()
-      startAutoConnectFlow()
     }
   }
 
@@ -390,10 +400,6 @@ private fun NexoraRootApp(
                 scope.launch { drawerState.close() }
                 viewModel.openSubScreen(SubScreen.DEVELOPER_INFO)
               },
-              onPreviewSplashClick = {
-                scope.launch { drawerState.close() }
-                viewModel.replaySplashPreview()
-              },
             )
           }
         },
@@ -477,6 +483,8 @@ private fun NexoraRootApp(
                   settings = settings,
                   onUpdateSettings = viewModel::toggleSetting,
                   onOpenSplitTunnel = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
+                  onOpenRouteRules = { viewModel.openSubScreen(SubScreen.ROUTE_RULES) },
+                  onShowToast = viewModel::showToast,
                 )
               }
             }
@@ -505,6 +513,13 @@ private fun NexoraRootApp(
         SubScreen.SPLIT_TUNNEL -> SplitTunnelScreen(
           settings = settings,
           onUpdateSettings = viewModel::toggleSetting,
+          onBack = viewModel::closeSubScreen,
+        )
+
+        SubScreen.ROUTE_RULES -> RouteRulesScreen(
+          settings = settings,
+          onUpdateSettings = viewModel::toggleSetting,
+          onShowToast = viewModel::showToast,
           onBack = viewModel::closeSubScreen,
         )
 
@@ -631,15 +646,6 @@ private fun NexoraRootApp(
             }
           },
         )
-      }
-
-      // Startup Logo & Protection Splash Screen
-      AnimatedVisibility(
-        visible = showSplash,
-        enter = EnterTransition.None,
-        exit = fadeOut(animationSpec = tween(durationMillis = 260)),
-      ) {
-        SplashProtectionScreen()
       }
     }
   }

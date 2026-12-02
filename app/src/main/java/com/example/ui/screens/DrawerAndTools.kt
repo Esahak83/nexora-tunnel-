@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import com.example.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +40,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
@@ -42,12 +54,13 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -69,6 +82,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -76,7 +90,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -85,6 +101,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -119,7 +137,6 @@ fun NexoraDrawerContent(
   onHelpCenterClick: () -> Unit,
   onAboutClick: () -> Unit,
   onDeveloperInfoClick: () -> Unit,
-  onPreviewSplashClick: () -> Unit,
 ) {
   val colors = LocalNexoraColors.current
   Column(
@@ -178,7 +195,6 @@ fun NexoraDrawerContent(
     DrawerRow(Icons.Filled.Refresh, "Reload Configs", onReloadConfigsClick)
     DrawerRow(Icons.AutoMirrored.Filled.HelpOutline, "Help Center", onHelpCenterClick)
     DrawerRow(Icons.Filled.Info, "About", onAboutClick)
-    DrawerRow(Icons.Filled.PlayArrow, "Preview Intro Animation", onPreviewSplashClick)
     DrawerRow(
       icon = Icons.Filled.Person,
       title = "Developer Info",
@@ -221,6 +237,62 @@ private fun DrawerRow(
   }
 }
 
+private data class InstalledAppEntry(
+  val packageName: String,
+  val label: String,
+  val isSystemOnly: Boolean,
+)
+
+private fun Drawable.toScaledBitmap(sizePx: Int = 84): Bitmap {
+  if (this is BitmapDrawable && bitmap != null && !bitmap.isRecycled) {
+    return Bitmap.createScaledBitmap(bitmap, sizePx, sizePx, true)
+  }
+  val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+  val canvas = AndroidCanvas(bmp)
+  setBounds(0, 0, sizePx, sizePx)
+  draw(canvas)
+  return bmp
+}
+
+@Composable
+private fun AppPackageIcon(
+  packageName: String,
+  modifier: Modifier = Modifier,
+) {
+  val context = LocalContext.current
+  val colors = LocalNexoraColors.current
+  val iconBitmap by produceState<ImageBitmap?>(initialValue = null, packageName) {
+    value = withContext(Dispatchers.IO) {
+      runCatching {
+        context.packageManager.getApplicationIcon(packageName).toScaledBitmap().asImageBitmap()
+      }.getOrNull()
+    }
+  }
+
+  Surface(
+    modifier = modifier.size(36.dp),
+    shape = RoundedCornerShape(10.dp),
+    color = colors.cardElevated,
+  ) {
+    Box(contentAlignment = Alignment.Center) {
+      val bmp = iconBitmap
+      if (bmp != null) {
+        Image(
+          bitmap = bmp,
+          contentDescription = null,
+          modifier = Modifier
+            .fillMaxSize()
+            .padding(4.dp)
+            .clip(RoundedCornerShape(7.dp)),
+          contentScale = ContentScale.Fit,
+        )
+      } else {
+        Icon(Icons.Filled.Apps, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
+      }
+    }
+  }
+}
+
 @Composable
 fun SplitTunnelScreen(
   settings: TunnelSettings,
@@ -230,17 +302,43 @@ fun SplitTunnelScreen(
   BackHandler(onBack = onBack)
   val colors = LocalNexoraColors.current
   val context = LocalContext.current
-  var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+  var apps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
+  var showSystemApps by remember { mutableStateOf(false) }
+  var searchQuery by remember { mutableStateOf("") }
 
   LaunchedEffect(Unit) {
     apps = withContext(Dispatchers.IO) {
       val pm = context.packageManager
-      val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-      pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-        .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
-        .distinctBy { it.first }
-        .filter { it.first != context.packageName }
-        .sortedBy { it.second }
+      val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+      val launcherPkgs = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+        .mapTo(HashSet()) { it.activityInfo.packageName }
+
+      pm.getInstalledApplications(PackageManager.GET_META_DATA)
+        .asSequence()
+        .filter { it.packageName != context.packageName }
+        .map { appInfo ->
+          val label = runCatching { pm.getApplicationLabel(appInfo).toString() }
+            .getOrDefault(appInfo.packageName)
+          val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+            appInfo.packageName !in launcherPkgs
+          InstalledAppEntry(
+            packageName = appInfo.packageName,
+            label = label.ifBlank { appInfo.packageName },
+            isSystemOnly = isSystem,
+          )
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.label.lowercase() }
+        .toList()
+    }
+  }
+
+  val mode = settings.splitTunnelMode.takeIf { it in listOf("Off", "Exclude", "Only these") } ?: "Off"
+  val filteredApps = remember(apps, showSystemApps, searchQuery) {
+    val q = searchQuery.trim()
+    apps.filter { entry ->
+      (showSystemApps || !entry.isSystemOnly) &&
+        (q.isEmpty() || entry.label.contains(q, ignoreCase = true) || entry.packageName.contains(q, ignoreCase = true))
     }
   }
 
@@ -251,60 +349,292 @@ fun SplitTunnelScreen(
       .statusBarsPadding()
       .navigationBarsPadding(),
   ) {
-    SubScreenHeader("Split Tunnel", onBack)
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 8.dp),
+        .padding(end = 10.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-      Column(modifier = Modifier.weight(1f)) {
-        Text("Bypass Selected Apps", color = colors.textPrimary, fontWeight = FontWeight.Bold)
-        Text("Checked apps will skip the VPN tunnel directly.", color = colors.textMuted, fontSize = 12.sp)
+      SubScreenHeader("Split Tunnel", onBack, modifier = Modifier.weight(1f))
+      IconButton(
+        onClick = { showSystemApps = !showSystemApps },
+        modifier = Modifier.testTag("split_tunnel_system_toggle"),
+      ) {
+        Icon(
+          imageVector = if (showSystemApps) Icons.Filled.Android else Icons.Filled.Apps,
+          contentDescription = if (showSystemApps) "Hide system apps" else "Show Android system apps",
+          tint = colors.emerald,
+        )
       }
-      Switch(
-        checked = settings.splitTunnelEnabled,
-        onCheckedChange = { enabled -> onUpdateSettings { it.copy(splitTunnelEnabled = enabled) } },
-        colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF041209), checkedTrackColor = colors.emerald),
-      )
     }
-    LazyColumn(
+
+    // 3-tab segmented selector: Off | Exclude | Only these
+    Surface(
       modifier = Modifier
-        .weight(1f)
+        .fillMaxWidth()
         .padding(horizontal = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      shape = RoundedCornerShape(14.dp),
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.cardBorder),
     ) {
-      items(apps, key = { it.first }) { (pkg, label) ->
-        val checked = pkg in settings.splitTunnelPackages
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        listOf(
+          Triple("Off", Icons.Filled.AllInclusive, "split_mode_off"),
+          Triple("Exclude", Icons.Filled.Block, "split_mode_exclude"),
+          Triple("Only these", Icons.Filled.CheckCircleOutline, "split_mode_only"),
+        ).forEach { (tabMode, tabIcon, tag) ->
+          val selected = mode == tabMode
+          Surface(
+            modifier = Modifier
+              .weight(1f)
+              .clip(RoundedCornerShape(10.dp))
+              .clickable {
+                onUpdateSettings {
+                  it.copy(
+                    splitTunnelMode = tabMode,
+                    splitTunnelEnabled = tabMode != "Off",
+                  )
+                }
+              }
+              .testTag(tag),
+            shape = RoundedCornerShape(10.dp),
+            color = if (selected) colors.emeraldContainer else Color.Transparent,
+            border = if (selected) BorderStroke(1.dp, colors.emerald.copy(alpha = 0.7f)) else null,
+          ) {
+            Row(
+              modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.Center,
+            ) {
+              Icon(
+                imageVector = tabIcon,
+                contentDescription = null,
+                tint = if (selected) colors.emerald else colors.textMuted,
+                modifier = Modifier.size(15.dp),
+              )
+              Spacer(Modifier.width(5.dp))
+              Text(
+                text = tabMode,
+                color = if (selected) colors.emerald else colors.textMuted,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+        }
+      }
+    }
+
+    Spacer(Modifier.height(12.dp))
+
+    if (mode == "Off") {
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.emeraldContainer.copy(alpha = 0.75f),
+        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Icon(Icons.Filled.Info, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
+          Text(
+            text = "Every app uses the tunnel. Switch mode to carve out exceptions.",
+            color = colors.textPrimary,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+          )
+        }
+      }
+
+      Box(
+        modifier = Modifier
+          .weight(1f)
+          .fillMaxWidth()
+          .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Surface(
+            modifier = Modifier.size(64.dp),
+            shape = CircleShape,
+            color = colors.emeraldContainer,
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(Icons.Filled.AllInclusive, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(28.dp))
+            }
+          }
+          Text(
+            text = "Split tunneling is off",
+            color = colors.textPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 16.sp,
+          )
+          Text(
+            text = "All apps route through the VPN.",
+            color = colors.textMuted,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+          )
+        }
+      }
+    } else {
+      if (settings.splitTunnelPackages.isEmpty()) {
+        val listWord = if (mode == "Exclude") "exclude" else "include"
         Surface(
           modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable {
-              onUpdateSettings { cur ->
-                val next = cur.splitTunnelPackages.toMutableSet()
-                if (checked) next.remove(pkg) else next.add(pkg)
-                cur.copy(splitTunnelPackages = next)
-              }
-            },
-          color = colors.card,
-          border = BorderStroke(1.dp, if (checked) colors.emerald else colors.cardBorder),
-          shape = RoundedCornerShape(12.dp),
+            .padding(horizontal = 16.dp),
+          shape = RoundedCornerShape(14.dp),
+          color = colors.amber.copy(alpha = 0.14f),
+          border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.65f)),
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Checkbox(
-              checked = checked,
-              onCheckedChange = null,
-              colors = CheckboxDefaults.colors(checkedColor = colors.emerald),
+            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+            Text(
+              text = "Pick at least one app — the tunnel will not start with an empty $listWord list.",
+              color = colors.textPrimary,
+              fontSize = 12.sp,
+              lineHeight = 16.sp,
             )
-            Spacer(Modifier.width(8.dp))
-            Column {
-              Text(label, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-              Text(pkg, color = colors.textMuted, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp)
+          }
+        }
+        Spacer(Modifier.height(10.dp))
+      } else {
+        Surface(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+          shape = RoundedCornerShape(14.dp),
+          color = colors.emeraldContainer.copy(alpha = 0.7f),
+          border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "${settings.splitTunnelPackages.size} app${if (settings.splitTunnelPackages.size == 1) "" else "s"} ${if (mode == "Exclude") "bypassing VPN" else "using VPN"}",
+              color = colors.textPrimary,
+              fontSize = 12.5.sp,
+              fontWeight = FontWeight.Medium,
+            )
+            Text(
+              text = "Clear",
+              color = colors.emerald,
+              fontWeight = FontWeight.Bold,
+              fontSize = 12.5.sp,
+              modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onUpdateSettings { it.copy(splitTunnelPackages = emptySet()) } }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+        }
+        Spacer(Modifier.height(10.dp))
+      }
+
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        placeholder = { Text("Search apps...") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = colors.textMuted) },
+        trailingIcon = {
+          if (searchQuery.isNotEmpty()) {
+            IconButton(onClick = { searchQuery = "" }) {
+              Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = colors.textMuted)
+            }
+          }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 16.dp),
+      )
+
+      Spacer(Modifier.height(10.dp))
+
+      LazyColumn(
+        modifier = Modifier
+          .weight(1f)
+          .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        items(filteredApps, key = { it.packageName }) { app ->
+          val checked = app.packageName in settings.splitTunnelPackages
+          Surface(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(13.dp))
+              .clickable {
+                onUpdateSettings { cur ->
+                  val next = cur.splitTunnelPackages.toMutableSet()
+                  if (checked) next.remove(app.packageName) else next.add(app.packageName)
+                  cur.copy(splitTunnelPackages = next)
+                }
+              },
+            color = colors.card,
+            border = BorderStroke(1.dp, if (checked) colors.emerald else colors.cardBorder),
+            shape = RoundedCornerShape(13.dp),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              AppPackageIcon(packageName = app.packageName)
+              Spacer(Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = app.label,
+                  color = colors.textPrimary,
+                  fontWeight = FontWeight.Medium,
+                  fontSize = 14.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = app.packageName,
+                  color = colors.textMuted,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontSize = 11.sp,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Spacer(Modifier.width(6.dp))
+              Checkbox(
+                checked = checked,
+                onCheckedChange = null,
+                colors = CheckboxDefaults.colors(
+                  checkedColor = colors.emerald,
+                  checkmarkColor = Color(0xFF041209),
+                ),
+              )
             }
           }
         }
@@ -656,7 +986,7 @@ fun MyAccessScreen(
 }
 
 @Composable
-private fun SubScreenHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+internal fun SubScreenHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
   val colors = LocalNexoraColors.current
   Row(
     modifier = modifier

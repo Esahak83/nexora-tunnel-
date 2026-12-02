@@ -3,7 +3,9 @@ package com.example.vpn
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.VpnService
+import com.example.data.RouteAction
 import com.example.data.TunnelConfig
+import com.example.data.TunnelSettings
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.ConnectionOwner
@@ -38,6 +40,7 @@ import org.json.JSONObject
 class SingBoxV2RayEngine(
   private val context: Context,
   private val config: TunnelConfig,
+  private val settings: TunnelSettings = TunnelSettings(),
   private val vpnService: VpnService?,
   private val onLog: (String, Boolean) -> Unit = { _, _ -> },
 ) : Closeable {
@@ -73,13 +76,19 @@ class SingBoxV2RayEngine(
     }
 
     val freePort = allocateFreeLocalPort()
-    val configJson = buildSingBoxJson(effectiveHost, effectivePort, freePort)
-
-    try {
-      Libbox.checkConfig(configJson)
-    } catch (e: Exception) {
-      close()
-      throw IOException("Invalid V2Ray config: ${e.message}", e)
+    val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true)
+    val configJson = try {
+      Libbox.checkConfig(tunedJson)
+      tunedJson
+    } catch (_: Exception) {
+      val baseJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false)
+      try {
+        Libbox.checkConfig(baseJson)
+        baseJson
+      } catch (e: Exception) {
+        close()
+        throw IOException("Invalid V2Ray config: ${e.message}", e)
+      }
     }
 
     val handler = object : CommandServerHandler {
@@ -119,7 +128,12 @@ class SingBoxV2RayEngine(
     }
   }
 
-  private fun buildSingBoxJson(targetHost: String, targetPort: Int, localSocksPort: Int): String {
+  private fun buildSingBoxJson(
+    targetHost: String,
+    targetPort: Int,
+    localSocksPort: Int,
+    includeTunables: Boolean,
+  ): String {
     val isVmess = config.subProtocol.equals("VMESS", ignoreCase = true)
     val outbound = JSONObject().apply {
       put("type", if (isVmess) "vmess" else "vless")
@@ -143,6 +157,9 @@ class SingBoxV2RayEngine(
             put("enabled", true)
             put("server_name", sniHost)
             put("insecure", false)
+            if (includeTunables && settings.tlsFragmentation) {
+              put("fragment", true)
+            }
             put(
               "utls",
               JSONObject().apply {
@@ -150,6 +167,17 @@ class SingBoxV2RayEngine(
                 put("fingerprint", "chrome")
               },
             )
+          },
+        )
+      }
+
+      if (includeTunables && settings.connectionMux) {
+        put(
+          "multiplex",
+          JSONObject().apply {
+            put("enabled", true)
+            put("protocol", "h2mux")
+            put("max_connections", 4)
           },
         )
       }
@@ -246,24 +274,73 @@ class SingBoxV2RayEngine(
           )
           .put(
             JSONObject().apply {
+              put("type", "block")
+              put("tag", "block")
+            },
+          )
+          .put(
+            JSONObject().apply {
               put("type", "dns")
               put("tag", "dns-out")
             },
           ),
       )
+
+      val routeRulesArray = JSONArray().apply {
+        put(
+          JSONObject().apply {
+            put("protocol", "dns")
+            put("outbound", "dns-out")
+          },
+        )
+        val sanitized = settings.routeRules
+          .map { it.copy(match = it.match.trim()) }
+          .filter {
+            it.match.isNotBlank() &&
+              !it.match.startsWith("geosite:", ignoreCase = true) &&
+              !it.match.startsWith("geoip:", ignoreCase = true)
+          }
+        val ipCidrRegex = Regex("^([0-9a-fA-F:.]+)(/\\d{1,3})?$")
+        val domainRules = sanitized.filter { !ipCidrRegex.matches(it.match) || (!it.match.contains(":") && it.match.any(Char::isLetter)) }
+        val ipRules = sanitized.filter { it !in domainRules }
+
+        domainRules.groupBy { it.action }.forEach { (action, group) ->
+          val tag = if (action == RouteAction.BLOCK) "block" else "direct"
+          put(
+            JSONObject().apply {
+              put("domain_suffix", JSONArray(group.map { it.match.removePrefix("*.") }))
+              put("outbound", tag)
+            },
+          )
+        }
+        ipRules.groupBy { it.action }.forEach { (action, group) ->
+          val tag = if (action == RouteAction.BLOCK) "block" else "direct"
+          put(
+            JSONObject().apply {
+              put(
+                "ip_cidr",
+                JSONArray(
+                  group.map { rule ->
+                    val m = rule.match
+                    when {
+                      m.contains("/") -> m
+                      m.contains(":") -> "$m/128"
+                      else -> "$m/32"
+                    }
+                  },
+                ),
+              )
+              put("outbound", tag)
+            },
+          )
+        }
+      }
+
       put(
         "route",
         JSONObject().apply {
           put("auto_detect_interface", true)
-          put(
-            "rules",
-            JSONArray().put(
-              JSONObject().apply {
-                put("protocol", "dns")
-                put("outbound", "dns-out")
-              },
-            ),
-          )
+          put("rules", routeRulesArray)
           put("final", "proxy")
         },
       )
