@@ -19,7 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
 import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -136,32 +138,79 @@ class TunnelRepository(
     settingsStore.update(transform)
   }
 
+  suspend fun getAllConfigsOnce(): List<TunnelConfig> = configDao.getAllConfigsOnce()
+
   suspend fun clearHistory() {
     historyDao.clearHistory()
   }
 
-  suspend fun fetchRemoteFeed(feedUrl: String): Result<RemoteFeedPayload> = withContext(Dispatchers.IO) {
+  suspend fun fetchRemoteFeed(
+    feedUrl: String,
+    shortTimeout: Boolean = false,
+  ): Result<RemoteFeedSyncResult> = withContext(Dispatchers.IO) {
     val trimmed = feedUrl.trim()
     if (trimmed.isBlank()) {
       return@withContext Result.failure(IllegalStateException("No Remote Config URL configured"))
     }
     return@withContext try {
       val activeSocksPort = TunnelEngineState.state.value.socksPort
-      val client = buildTunnelAwareClient(socksPort = activeSocksPort, connectSec = 12, readSec = 15)
-      val request = Request.Builder().url(trimmed).get().build()
+      val connectSec = when {
+        shortTimeout && activeSocksPort == 0 -> 3L
+        shortTimeout -> 4L
+        else -> 12L
+      }
+      val readSec = when {
+        shortTimeout && activeSocksPort == 0 -> 4L
+        shortTimeout -> 5L
+        else -> 15L
+      }
+      val client = buildTunnelAwareClient(
+        socksPort = activeSocksPort,
+        connectSec = connectSec,
+        readSec = readSec,
+      )
+      val requestUrl = buildNoCacheFeedUrl(trimmed)
+      val request = Request.Builder()
+        .url(requestUrl)
+        .cacheControl(CacheControl.FORCE_NETWORK)
+        .header("Cache-Control", "no-cache, no-store")
+        .header("Pragma", "no-cache")
+        .get()
+        .build()
+
       client.newCall(request).execute().use { response ->
         if (!response.isSuccessful) {
           return@withContext Result.failure(IllegalStateException("HTTP ${response.code}"))
         }
         val body = response.body?.string().orEmpty()
         val parsed = ConfigSerializer.parseRemoteFeed(body)
-        if (parsed.configs.isNotEmpty()) {
+        val prevAll = configDao.getAllConfigsOnce()
+        val prevRemote = prevAll.filter { it.category != TunnelCategory.MY_CONFIGS.name }
+        val prevPingById = prevAll.associate { it.id to it.lastPingMs }
+        val baseNow = System.currentTimeMillis()
+        val stampedConfigs = parsed.configs.mapIndexed { idx, cfg ->
+          cfg.copy(
+            lastPingMs = prevPingById[cfg.id],
+            createdAtMillis = baseNow - idx * 10L,
+          )
+        }
+
+        var plan = RemoteUpdatePlan(configsChanged = false, latestConfigId = null, latestConfigName = null)
+        if (stampedConfigs.isNotEmpty()) {
+          plan = ConfigSerializer.evaluateRemoteFeedUpdate(prevRemote, stampedConfigs, nowMillis = baseNow)
           configDao.deleteNonCustomConfigs(TunnelCategory.MY_CONFIGS.name)
-          configDao.upsertAll(parsed.configs)
-          val remainingIds = configDao.getAllConfigsOnce().map { it.id }.toSet()
+          configDao.upsertAll(stampedConfigs)
+          val allAfter = configDao.getAllConfigsOnce()
+          val remainingById = allAfter.associateBy { it.id }
+          val fallbackId = plan.latestConfigId ?: stampedConfigs.first().id
           settingsStore.update { cur ->
-            if (cur.selectedConfigId.isBlank() || cur.selectedConfigId !in remainingIds) {
-              cur.copy(selectedConfigId = parsed.configs.first().id)
+            val currentCfg = remainingById[cur.selectedConfigId]
+            val shouldSwitchToLatest = plan.configsChanged ||
+              cur.selectedConfigId.isBlank() ||
+              currentCfg == null ||
+              currentCfg.isExpired(baseNow)
+            if (shouldSwitchToLatest) {
+              cur.copy(selectedConfigId = fallbackId)
             } else {
               cur
             }
@@ -176,11 +225,30 @@ class TunnelRepository(
             )
           }
         }
-        Result.success(parsed)
+        Result.success(
+          RemoteFeedSyncResult(
+            payload = parsed.copy(configs = stampedConfigs),
+            configsChanged = plan.configsChanged,
+            latestConfigId = plan.latestConfigId,
+            latestConfigName = plan.latestConfigName,
+          )
+        )
       }
     } catch (e: Exception) {
       Result.failure(e)
     }
+  }
+
+  private fun buildNoCacheFeedUrl(rawUrl: String): String {
+    val parsed = rawUrl.toHttpUrlOrNull() ?: return rawUrl
+    val host = parsed.host.lowercase()
+    if (host == "raw.githubusercontent.com" || host == "gist.githubusercontent.com") {
+      return parsed.newBuilder()
+        .setQueryParameter("cb", System.currentTimeMillis().toString())
+        .build()
+        .toString()
+    }
+    return rawUrl
   }
 
   suspend fun pingAllConfigs(): List<TunnelConfig> = withContext(Dispatchers.IO) {

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.Icon
@@ -74,9 +75,11 @@ fun HomeScreen(
   activeConfig: TunnelConfig?,
   settings: TunnelSettings,
   speedTestRunning: Boolean,
+  updateAvailablePendingReconnect: Boolean,
   onOpenDrawer: () -> Unit,
   onToggleTheme: () -> Unit,
   onPowerClick: () -> Unit,
+  onReconnectClick: () -> Unit,
   onSelectServerClick: () -> Unit,
   onSplitTunnelClick: () -> Unit,
   onSpeedTestClick: () -> Unit,
@@ -229,7 +232,58 @@ fun HomeScreen(
         overflow = TextOverflow.Ellipsis,
       )
 
-      Spacer(modifier = Modifier.weight(0.3f).heightIn(min = 6.dp))
+      if (activeConfig != null) {
+        Spacer(Modifier.height(10.dp))
+        val highlightUpdate = updateAvailablePendingReconnect
+        val pillBg = when {
+          highlightUpdate -> colors.amber.copy(alpha = 0.16f)
+          isConnected || isConnecting -> colors.emerald.copy(alpha = 0.14f)
+          else -> colors.card
+        }
+        val pillBorder = when {
+          highlightUpdate -> colors.amber.copy(alpha = 0.7f)
+          isConnected || isConnecting -> colors.emerald.copy(alpha = 0.55f)
+          else -> colors.cardBorder
+        }
+        val pillTint = when {
+          highlightUpdate -> colors.amber
+          isConnected || isConnecting -> colors.emerald
+          else -> colors.textPrimary
+        }
+        Surface(
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onReconnectClick)
+            .testTag("reconnect_button"),
+          shape = RoundedCornerShape(24.dp),
+          color = pillBg,
+          border = BorderStroke(1.dp, pillBorder),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Filled.Refresh,
+              contentDescription = "Reconnect VPN",
+              tint = pillTint,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = if (highlightUpdate) "Update Ready • Reconnect" else "Reconnect",
+              color = pillTint,
+              fontFamily = SpaceGroteskFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp,
+              letterSpacing = 0.6.sp,
+            )
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.weight(0.3f).heightIn(min = 8.dp))
 
       // Bottom stack aligned cleanly right above the bottom nav bar (never behind it)
       Surface(

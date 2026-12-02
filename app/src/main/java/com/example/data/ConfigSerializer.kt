@@ -13,6 +13,19 @@ data class RemoteFeedPayload(
   val configs: List<TunnelConfig>,
 )
 
+data class RemoteUpdatePlan(
+  val configsChanged: Boolean,
+  val latestConfigId: String?,
+  val latestConfigName: String?,
+)
+
+data class RemoteFeedSyncResult(
+  val payload: RemoteFeedPayload,
+  val configsChanged: Boolean,
+  val latestConfigId: String?,
+  val latestConfigName: String?,
+)
+
 object ConfigSerializer {
 
   fun configToJson(config: TunnelConfig): JSONObject {
@@ -113,7 +126,7 @@ object ConfigSerializer {
   }
 
   fun parseRemoteFeed(rawJson: String): RemoteFeedPayload {
-    fun normalizeRemoteCategory(cfg: TunnelConfig): TunnelConfig {
+    fun normalizeRemoteCategory(cfg: TunnelConfig, index: Int, seenIds: MutableSet<String>): TunnelConfig {
       val cat = if (cfg.category == TunnelCategory.MY_CONFIGS.name || cfg.category.isBlank()) {
         TunnelCategory.TUNNELS.name
       } else {
@@ -124,27 +137,107 @@ object ConfigSerializer {
       } else {
         cfg.countryGroup
       }
-      return cfg.copy(category = cat, countryGroup = group)
+      var uniqueId = cfg.id.trim().ifBlank { "remote_${index + 1}" }
+      if (!seenIds.add(uniqueId)) {
+        var suffix = index + 1
+        while (!seenIds.add("${uniqueId}_$suffix")) {
+          suffix++
+        }
+        uniqueId = "${uniqueId}_$suffix"
+      }
+      return cfg.copy(id = uniqueId, category = cat, countryGroup = group)
     }
 
+    val seenIds = mutableSetOf<String>()
     val trimmed = rawJson.trim()
     if (trimmed.startsWith("[")) {
       val arr = JSONArray(trimmed)
       val list = (0 until arr.length()).mapNotNull { idx ->
-        arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name)) }
+        arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name), idx, seenIds) }
       }
       return RemoteFeedPayload(null, null, null, list)
     }
     val obj = JSONObject(trimmed)
     val arr = obj.optJSONArray("configs") ?: JSONArray()
     val list = (0 until arr.length()).mapNotNull { idx ->
-      arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name)) }
+      arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name), idx, seenIds) }
     }
     return RemoteFeedPayload(
       announcementTitle = obj.optString("announcementTitle").ifBlank { null },
       announcementBody = obj.optString("announcementBody").ifBlank { null },
       telegramUrl = obj.optString("telegramUrl").ifBlank { null },
       configs = list,
+    )
+  }
+
+  fun syncSignature(config: TunnelConfig): String {
+    return listOf(
+      config.id,
+      config.name,
+      config.description,
+      config.countryCode,
+      config.countryGroup,
+      config.category,
+      config.protocolEngine,
+      config.subProtocol,
+      config.host,
+      config.port.toString(),
+      config.uuid,
+      config.sshUsername,
+      config.sshPassword,
+      config.sshCompression.toString(),
+      config.ovpnProfileText,
+      config.ovpnRequiresAuth.toString(),
+      config.network,
+      config.security,
+      config.sni,
+      config.flow,
+      config.useOfficialServer.toString(),
+      config.useCustomPayload.toString(),
+      config.customPayload,
+      config.useProxy.toString(),
+      config.proxyHost,
+      config.proxyPort.toString(),
+      config.tunnelOverDns.toString(),
+      config.slowDnsNameserver,
+      config.slowDnsPublicKey,
+      config.dnsResolver,
+      config.expiresAtMillis.toString(),
+    ).joinToString("|")
+  }
+
+  fun evaluateRemoteFeedUpdate(
+    prevRemote: List<TunnelConfig>,
+    newRemote: List<TunnelConfig>,
+    nowMillis: Long = System.currentTimeMillis(),
+  ): RemoteUpdatePlan {
+    if (newRemote.isEmpty()) {
+      return RemoteUpdatePlan(configsChanged = false, latestConfigId = null, latestConfigName = null)
+    }
+    val prevIds = prevRemote.map { it.id }.toSet()
+    val prevById = prevRemote.associateBy { it.id }
+    val prevSignatures = prevRemote.map(::syncSignature)
+    val newSignatures = newRemote.map(::syncSignature)
+    val configsChanged = prevSignatures != newSignatures
+
+    val candidates = newRemote.filter { !it.isExpired(nowMillis) }.ifEmpty { newRemote }
+    val added = candidates.filter { it.id !in prevIds }
+    val latest = when {
+      added.isNotEmpty() -> {
+        if (candidates.first().id !in prevIds) candidates.first() else added.last()
+      }
+      configsChanged -> {
+        candidates.firstOrNull { cfg ->
+          val old = prevById[cfg.id]
+          old == null || syncSignature(old) != syncSignature(cfg)
+        } ?: candidates.first()
+      }
+      else -> candidates.first()
+    }
+    return RemoteUpdatePlan(
+      configsChanged = configsChanged,
+      latestConfigId = latest.id,
+      latestConfigName = latest.name,
     )
   }
 

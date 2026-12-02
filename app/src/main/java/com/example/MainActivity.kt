@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ConfigSerializer
@@ -122,8 +126,11 @@ private fun NexoraRootApp(
   val isAdminUnlocked by viewModel.isAdminUnlocked.collectAsStateWithLifecycle()
   val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
   val promptReconnect by viewModel.promptReconnectAfterReload.collectAsStateWithLifecycle()
+  val updateAvailablePendingReconnect by viewModel.updateAvailablePendingReconnect.collectAsStateWithLifecycle()
+  val pendingAutoConnect by viewModel.pendingAutoConnect.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val clipboard = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
   val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -145,6 +152,18 @@ private fun NexoraRootApp(
     viewModel.consumeToast()
   }
 
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.onAppForegroundResume()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
   // VPN system consent launcher
   val vpnPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.StartActivityForResult(),
@@ -160,7 +179,7 @@ private fun NexoraRootApp(
   val notificationPermissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestPermission(),
   ) { _ ->
-    viewModel.startOrStopVpn { prepareIntent ->
+    viewModel.connectIfDisconnected { prepareIntent ->
       runCatching { vpnPermissionLauncher.launch(prepareIntent) }
         .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
     }
@@ -186,6 +205,37 @@ private fun NexoraRootApp(
         runCatching { vpnPermissionLauncher.launch(prepareIntent) }
           .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
       }
+    }
+  }
+
+  val startAutoConnectFlow: () -> Unit = {
+    if (runtimeState.status == com.example.data.ConnectionStatus.DISCONNECTED) {
+      if (
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+        PackageManager.PERMISSION_GRANTED
+      ) {
+        runCatching {
+          notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }.onFailure {
+          viewModel.connectIfDisconnected { prepareIntent ->
+            runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+              .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
+          }
+        }
+      } else {
+        viewModel.connectIfDisconnected { prepareIntent ->
+          runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+            .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
+        }
+      }
+    }
+  }
+
+  LaunchedEffect(pendingAutoConnect, showSplash) {
+    if (pendingAutoConnect && !showSplash) {
+      viewModel.consumeAutoConnectTrigger()
+      startAutoConnectFlow()
     }
   }
 
@@ -364,11 +414,18 @@ private fun NexoraRootApp(
                   activeConfig = activeConfig,
                   settings = settings,
                   speedTestRunning = speedTestRunning,
+                  updateAvailablePendingReconnect = updateAvailablePendingReconnect,
                   onOpenDrawer = { scope.launch { drawerState.open() } },
                   onToggleTheme = {
                     viewModel.toggleSetting { it.copy(darkTheme = !it.darkTheme) }
                   },
                   onPowerClick = startConnectFlow,
+                  onReconnectClick = {
+                    viewModel.reconnectVpn { prepareIntent ->
+                      runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+                        .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
+                    }
+                  },
                   onSelectServerClick = { viewModel.selectTab(MainTab.CONFIGS) },
                   onSplitTunnelClick = { viewModel.openSubScreen(SubScreen.SPLIT_TUNNEL) },
                   onSpeedTestClick = {
@@ -551,7 +608,12 @@ private fun NexoraRootApp(
           },
           confirmButton = {
             Button(
-              onClick = viewModel::reconnectVpn,
+              onClick = {
+                viewModel.reconnectVpn { prepareIntent ->
+                  runCatching { vpnPermissionLauncher.launch(prepareIntent) }
+                    .onFailure { viewModel.showToast("Unable to open VPN permission dialog") }
+                }
+              },
               colors = ButtonDefaults.buttonColors(
                 containerColor = colors.emerald,
                 contentColor = Color(0xFF041209),

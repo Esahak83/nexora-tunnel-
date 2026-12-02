@@ -20,7 +20,9 @@ import com.example.vpn.NexoraVpnService
 import com.example.vpn.ProtocolProbeEngine
 import com.example.vpn.TunnelEngineState
 import com.example.vpn.TunnelRuntimeState
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class MainTab {
   HOME,
@@ -122,15 +125,67 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _promptReconnectAfterReload = MutableStateFlow(false)
   val promptReconnectAfterReload: StateFlow<Boolean> = _promptReconnectAfterReload.asStateFlow()
 
+  private val _updateAvailablePendingReconnect = MutableStateFlow(false)
+  val updateAvailablePendingReconnect: StateFlow<Boolean> = _updateAvailablePendingReconnect.asStateFlow()
+
+  private val _pendingAutoConnect = MutableStateFlow(false)
+  val pendingAutoConnect: StateFlow<Boolean> = _pendingAutoConnect.asStateFlow()
+
+  private val startupSyncCompleted = AtomicBoolean(false)
+  private val tunnelSyncInFlight = AtomicBoolean(false)
+  private var lastSuccessfulSyncAtMs = 0L
+  private var userManuallyDisconnected = false
+
   init {
     viewModelScope.launch {
       repository.ensureSeeded()
       val initialSettings = repository.settingsFlow.first()
+      val feedUrl = initialSettings.remoteFeedUrl
+
+      val syncDeferred = async {
+        if (feedUrl.isNotBlank() && ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
+          repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
+        } else {
+          null
+        }
+      }
+
       delay(300L)
       _showSplash.value = false
       if (!initialSettings.hideAnnouncement) {
-        delay(180L)
-        _showAnnouncement.value = true
+        launch {
+          delay(180L)
+          _showAnnouncement.value = true
+        }
+      }
+
+      val syncResult = syncDeferred.await()
+      val syncData = syncResult?.getOrNull()
+      if (syncResult != null && syncResult.isSuccess && syncData != null) {
+        startupSyncCompleted.set(true)
+        lastSuccessfulSyncAtMs = System.currentTimeMillis()
+        if (syncData.configsChanged) {
+          TunnelEngineState.appendLog(
+            "[SYNC] Updated to latest server: ${syncData.latestConfigName ?: "Synced"}",
+            isHighlight = true,
+          )
+          if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+            _updateAvailablePendingReconnect.value = true
+            _promptReconnectAfterReload.value = true
+          }
+        }
+      }
+
+      val statusNow = runtimeState.value.status
+      if (
+        !userManuallyDisconnected &&
+        statusNow == ConnectionStatus.DISCONNECTED &&
+        ProtocolProbeEngine.hasActiveInternetConnection(getApplication())
+      ) {
+        val target = findLatestConnectableConfig()
+        if (target != null) {
+          _pendingAutoConnect.value = true
+        }
       }
     }
     _deviceInfo.value = repository.getLocalDeviceSnapshot()
@@ -160,12 +215,70 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
               }
             }
           }
+          if (!startupSyncCompleted.get()) {
+            launch {
+              delay(1200L)
+              if (runtimeState.value.status == ConnectionStatus.CONNECTED && !startupSyncCompleted.get()) {
+                syncThroughConnectedTunnel(showDialogIfChanged = true)
+              }
+            }
+          }
         } else if (rt.status == ConnectionStatus.DISCONNECTED && prevStatus == ConnectionStatus.CONNECTED) {
           _deviceInfo.value = repository.getLocalDeviceSnapshot()
         }
         prevStatus = rt.status
       }
     }
+  }
+
+  private suspend fun findLatestConnectableConfig(): TunnelConfig? {
+    val all = repository.getAllConfigsOnce()
+    val currentSettings = repository.settingsFlow.first()
+    val selected = all.firstOrNull { it.id == currentSettings.selectedConfigId }
+    if (selected != null && selected.validateForConnect() == null) {
+      return selected
+    }
+    return all.firstOrNull { it.validateForConnect() == null }
+  }
+
+  private suspend fun syncThroughConnectedTunnel(showDialogIfChanged: Boolean) {
+    if (!tunnelSyncInFlight.compareAndSet(false, true)) return
+    try {
+      val feedUrl = settings.value.remoteFeedUrl.ifBlank { repository.settingsFlow.first().remoteFeedUrl }
+      if (feedUrl.isBlank()) return
+      val res = repository.fetchRemoteFeed(feedUrl, shortTimeout = false)
+      val data = res.getOrNull() ?: return
+      if (res.isSuccess) {
+        startupSyncCompleted.set(true)
+        lastSuccessfulSyncAtMs = System.currentTimeMillis()
+        if (data.configsChanged) {
+          _updateAvailablePendingReconnect.value = true
+          if (showDialogIfChanged && runtimeState.value.status == ConnectionStatus.CONNECTED) {
+            _promptReconnectAfterReload.value = true
+          }
+          TunnelEngineState.appendLog(
+            "[SYNC] New server available: ${data.latestConfigName ?: "Updated"} — tap Reconnect",
+            isHighlight = true,
+          )
+          showToast("New server updated — tap Reconnect")
+        }
+      }
+    } finally {
+      tunnelSyncInFlight.set(false)
+    }
+  }
+
+  fun onAppForegroundResume() {
+    if (runtimeState.value.status != ConnectionStatus.CONNECTED) return
+    val elapsed = System.currentTimeMillis() - lastSuccessfulSyncAtMs
+    if (elapsed < 45_000L) return
+    viewModelScope.launch {
+      syncThroughConnectedTunnel(showDialogIfChanged = true)
+    }
+  }
+
+  fun consumeAutoConnectTrigger() {
+    _pendingAutoConnect.value = false
   }
 
   fun dismissAnnouncement() {
@@ -226,9 +339,18 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   fun startOrStopVpn(onNeedsVpnPermission: (Intent) -> Unit) {
     val currentStatus = runtimeState.value.status
     if (currentStatus == ConnectionStatus.CONNECTED || currentStatus == ConnectionStatus.CONNECTING) {
-      disconnectVpn()
+      disconnectVpn(fromUser = true)
       return
     }
+    connectIfDisconnected(onNeedsVpnPermission)
+  }
+
+  fun connectIfDisconnected(onNeedsVpnPermission: (Intent) -> Unit) {
+    val currentStatus = runtimeState.value.status
+    if (currentStatus == ConnectionStatus.CONNECTED || currentStatus == ConnectionStatus.CONNECTING) {
+      return
+    }
+    userManuallyDisconnected = false
     if (!ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
       showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
       return
@@ -253,6 +375,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun launchVpnService(configId: String = activeConfig()?.id.orEmpty()) {
     if (configId.isBlank()) return
+    userManuallyDisconnected = false
     if (!ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
       showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
       return
@@ -273,7 +396,11 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun disconnectVpn() {
+  fun disconnectVpn(fromUser: Boolean = true) {
+    if (fromUser) {
+      userManuallyDisconnected = true
+    }
+    _updateAvailablePendingReconnect.value = false
     val app = getApplication<Application>()
     val intent = Intent(app, NexoraVpnService::class.java).apply {
       action = NexoraVpnService.ACTION_DISCONNECT
@@ -293,12 +420,51 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun reconnectVpn() {
+  fun reconnectVpn(onNeedsVpnPermission: (Intent) -> Unit = {}) {
     _promptReconnectAfterReload.value = false
-    disconnectVpn()
+    val app = getApplication<Application>()
+    if (!ProtocolProbeEngine.hasActiveInternetConnection(app)) {
+      showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
+      return
+    }
     viewModelScope.launch {
-      delay(450L)
-      activeConfig()?.let { launchVpnService(it.id) }
+      val statusNow = runtimeState.value.status
+      val feedUrl = settings.value.remoteFeedUrl.ifBlank { repository.settingsFlow.first().remoteFeedUrl }
+      if (feedUrl.isNotBlank() && !_updateAvailablePendingReconnect.value) {
+        val quickCheck = withTimeoutOrNull(3_000L) {
+          repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
+        }
+        val checkData = quickCheck?.getOrNull()
+        if (quickCheck?.isSuccess == true && checkData != null) {
+          startupSyncCompleted.set(true)
+          lastSuccessfulSyncAtMs = System.currentTimeMillis()
+          if (checkData.configsChanged) {
+            TunnelEngineState.appendLog(
+              "[SYNC] Reconnecting with latest server: ${checkData.latestConfigName ?: "Updated"}",
+              isHighlight = true,
+            )
+          }
+        }
+      }
+      _updateAvailablePendingReconnect.value = false
+      userManuallyDisconnected = false
+
+      val target = findLatestConnectableConfig()
+      if (target == null) {
+        showToast("Add or select a valid configuration first")
+        return@launch
+      }
+
+      if (statusNow == ConnectionStatus.CONNECTED || statusNow == ConnectionStatus.CONNECTING) {
+        disconnectVpn(fromUser = false)
+        delay(500L)
+      }
+      val prepareIntent = VpnService.prepare(app)
+      if (prepareIntent != null) {
+        onNeedsVpnPermission(prepareIntent)
+      } else {
+        launchVpnService(target.id)
+      }
     }
   }
 
@@ -330,7 +496,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       val feedUrl = settings.value.remoteFeedUrl
       val remoteResult = if (feedUrl.isNotBlank()) {
         pushStep("> tls handshake", 0.55f)
-        repository.fetchRemoteFeed(feedUrl)
+        repository.fetchRemoteFeed(feedUrl, shortTimeout = false)
       } else {
         pushStep("> tls handshake", 0.55f)
         delay(180L)
@@ -343,9 +509,19 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       pushStep("> verify config signatures", 1.0f)
       delay(200L)
 
+      val syncData = remoteResult?.getOrNull()
       val summary = when {
         remoteResult == null -> "Local configs refreshed & latency updated"
-        remoteResult.isSuccess -> "Synced ${remoteResult.getOrNull()?.configs?.size ?: 0} remote configs"
+        remoteResult.isSuccess -> {
+          startupSyncCompleted.set(true)
+          lastSuccessfulSyncAtMs = System.currentTimeMillis()
+          val count = syncData?.payload?.configs?.size ?: 0
+          if (syncData?.configsChanged == true) {
+            "Updated $count server(s) • Latest selected"
+          } else {
+            "Synced $count remote configs"
+          }
+        }
         else -> "Remote sync error (${remoteResult.exceptionOrNull()?.message}); local pings updated"
       }
       TunnelEngineState.appendLog("[SYNC] $summary", isHighlight = true)
@@ -359,6 +535,9 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       showToast(summary)
 
       if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
+        if (syncData?.configsChanged == true) {
+          _updateAvailablePendingReconnect.value = true
+        }
         _promptReconnectAfterReload.value = true
       }
     }

@@ -528,6 +528,59 @@ class VpnServiceCrashGuardTest {
     }
   }
 
+  @Test
+  fun remoteFeedUpdateSelectsNewServerEvenWhenOldNotExpired() {
+    val now = 1_750_000_000_000L
+    val futureExpiry = now + 30L * 24 * 60 * 60 * 1000
+    val oldServer = TunnelConfig(
+      id = "slowdns-server-1",
+      name = "SlowDNS Direct 1",
+      category = "TUNNELS",
+      host = "ns-th2.vpnjantit.com",
+      port = 22,
+      sshUsername = "user1",
+      sshPassword = "111",
+      tunnelOverDns = true,
+      slowDnsNameserver = "ns-th2.vpnjantit.com",
+      slowDnsPublicKey = "fe4ee13e2017d44827cf840de6269c37f918b8df8488262902d4b73e31460955",
+      dnsResolver = "8.8.8.8:53",
+      expiresAtMillis = futureExpiry,
+    )
+    val appendedServer = oldServer.copy(
+      id = "slowdns-server-2",
+      name = "SlowDNS Direct 2",
+      sshUsername = "user2",
+    )
+
+    // 1. Appended new server while old server is still valid
+    val appendPlan = com.example.data.ConfigSerializer.evaluateRemoteFeedUpdate(
+      prevRemote = listOf(oldServer),
+      newRemote = listOf(oldServer, appendedServer),
+      nowMillis = now,
+    )
+    assertTrue(appendPlan.configsChanged)
+    assertEquals("slowdns-server-2", appendPlan.latestConfigId)
+
+    // 2. Prepended new server at top while old server is still valid
+    val prependPlan = com.example.data.ConfigSerializer.evaluateRemoteFeedUpdate(
+      prevRemote = listOf(oldServer),
+      newRemote = listOf(appendedServer, oldServer),
+      nowMillis = now,
+    )
+    assertTrue(prependPlan.configsChanged)
+    assertEquals("slowdns-server-2", prependPlan.latestConfigId)
+
+    // 3. In-place credential update on same ID while not expired
+    val editedOld = oldServer.copy(sshPassword = "999")
+    val editPlan = com.example.data.ConfigSerializer.evaluateRemoteFeedUpdate(
+      prevRemote = listOf(oldServer),
+      newRemote = listOf(editedOld),
+      nowMillis = now,
+    )
+    assertTrue(editPlan.configsChanged)
+    assertEquals("slowdns-server-1", editPlan.latestConfigId)
+  }
+
   private fun decodeDnsttQueryPayload(dnsPacket: ByteArray): ByteArray? {
     val alphabet = "abcdefghijklmnopqrstuvwxyz234567"
     var pos = 12
