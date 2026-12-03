@@ -16,13 +16,13 @@ android {
     applicationId = "com.aistudio.nexoratunnel.nxrtkl"
     minSdk = 24
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.0.66"
+    versionCode = 4
+    versionName = "1.0.67"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     ndk {
-      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+      abiFilters += listOf("arm64-v8a")
     }
   }
 
@@ -101,7 +101,7 @@ dependencies {
   // implementation(libs.androidx.camera.lifecycle)
   // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.ui)
   implementation(libs.androidx.compose.ui.graphics)

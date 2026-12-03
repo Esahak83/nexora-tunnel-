@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -307,37 +308,62 @@ fun SettingsScreen(
   }
 
   BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-    val compact = maxHeight < 630.dp
-    val cardPadV = if (compact) 7.dp else 9.dp
-    val rowGap = if (compact) 7.dp else 9.dp
-    val sectionGap = ((maxHeight - 600.dp) * 0.08f + 10.dp).coerceIn(8.dp, 14.dp)
+    val fontScale = LocalDensity.current.fontScale
+    val fitSinglePage = maxHeight >= 630.dp && fontScale <= 1.15f
+    val compactSinglePage = fitSinglePage && maxHeight < 680.dp
+    val heightT = ((maxHeight - 630.dp) / 110.dp).coerceIn(0f, 1f)
+    val cardPadV = if (fitSinglePage) {
+      (6.5f + heightT * 6.5f).dp
+    } else {
+      11.dp
+    }
+    val rowGap = if (fitSinglePage) (6f + heightT * 3f).dp else 8.dp
+    val sectionGap = if (fitSinglePage) (7f + heightT * 4f).dp else 9.dp
+    val headerGap = if (fitSinglePage) (5f + heightT * 2f).dp else 6.dp
+    val colGap = 10.dp
+    val subtitleSize = if (compactSinglePage) 9.8.sp else 10.5.sp
+    val subtitleLineHeight = if (compactSinglePage) 11.5.sp else 13.sp
 
-    Column(
-      modifier = Modifier
+    val scrollModifier = if (fitSinglePage) {
+      Modifier.fillMaxSize()
+    } else {
+      Modifier
         .fillMaxWidth()
         .heightIn(min = maxHeight)
         .verticalScroll(rememberScrollState())
-        .padding(horizontal = 14.dp)
-        .padding(top = 8.dp, bottom = 10.dp),
+    }
+
+    Column(
+      modifier = scrollModifier
+        .padding(horizontal = 16.dp)
+        .padding(top = if (fitSinglePage && maxHeight < 680.dp) 6.dp else 8.dp, bottom = 8.dp),
     ) {
+      fun Modifier.rowSizing(weight: Float, fallbackMinHeight: Dp): Modifier = if (fitSinglePage) {
+        this.weight(weight)
+      } else {
+        this
+          .heightIn(min = fallbackMinHeight)
+          .height(IntrinsicSize.Max)
+      }
+
       Text(
         text = "Settings",
         color = colors.textPrimary,
         fontFamily = SpaceGroteskFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
+        fontSize = 23.sp,
       )
 
       Spacer(Modifier.height(sectionGap))
 
       // CONNECTION section (2x2 uniform cards)
       SectionHeader(Icons.Filled.Link, "CONNECTION")
-      Spacer(Modifier.height(7.dp))
+      Spacer(Modifier.height(headerGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 0.88f, fallbackMinHeight = 80.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         ConnectionToggleCard(
           modifier = Modifier
@@ -350,6 +376,7 @@ fun SettingsScreen(
           onCheckedChange = { v -> onUpdateSettings { it.copy(wakeLock = v) } },
           testTag = "setting_wake_lock",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
         ConnectionToggleCard(
           modifier = Modifier
@@ -362,14 +389,15 @@ fun SettingsScreen(
           onCheckedChange = { v -> onUpdateSettings { it.copy(autoReconnect = v) } },
           testTag = "setting_auto_reconnect",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
       Spacer(Modifier.height(rowGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 0.88f, fallbackMinHeight = 80.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         ConnectionToggleCard(
           modifier = Modifier
@@ -382,6 +410,7 @@ fun SettingsScreen(
           onCheckedChange = { v -> onUpdateSettings { it.copy(killSwitch = v) } },
           testTag = "setting_kill_switch",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
         ConnectionToggleCard(
           modifier = Modifier
@@ -394,6 +423,7 @@ fun SettingsScreen(
           onCheckedChange = { v -> onUpdateSettings { it.copy(bypassLan = v) } },
           testTag = "setting_bypass_lan",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
 
@@ -401,27 +431,27 @@ fun SettingsScreen(
 
       // APPEARANCE section (1x2)
       SectionHeader(Icons.Filled.Palette, "APPEARANCE")
-      Spacer(Modifier.height(7.dp))
+      Spacer(Modifier.height(headerGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 0.85f, fallbackMinHeight = 80.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         Surface(
           modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
-            .clip(RoundedCornerShape(15.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onUpdateSettings { it.copy(darkTheme = !it.darkTheme) } },
-          shape = RoundedCornerShape(15.dp),
+          shape = RoundedCornerShape(16.dp),
           color = colors.card,
           border = BorderStroke(1.dp, colors.cardBorder),
         ) {
           Column(
             modifier = Modifier
               .fillMaxSize()
-              .padding(horizontal = 12.dp, vertical = cardPadV),
+              .padding(horizontal = 13.dp, vertical = cardPadV),
             verticalArrangement = Arrangement.SpaceBetween,
           ) {
             Row(
@@ -429,9 +459,9 @@ fun SettingsScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                IconBadge(Icons.Filled.DarkMode, circle = true)
-                Text("Theme", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconBadge(Icons.Filled.DarkMode, circle = true, compact = compactSinglePage)
+                Text("Theme", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
               }
               Surface(
                 shape = RoundedCornerShape(50),
@@ -445,7 +475,7 @@ fun SettingsScreen(
                 ) {
                   Box(
                     modifier = Modifier
-                      .size(21.dp)
+                      .size(22.dp)
                       .clip(CircleShape)
                       .background(if (settings.darkTheme) colors.emerald else Color.Transparent),
                     contentAlignment = Alignment.Center,
@@ -454,12 +484,12 @@ fun SettingsScreen(
                       imageVector = Icons.Filled.DarkMode,
                       contentDescription = "Dark",
                       tint = if (settings.darkTheme) Color(0xFF041209) else colors.textMuted,
-                      modifier = Modifier.size(12.dp),
+                      modifier = Modifier.size(13.dp),
                     )
                   }
                   Box(
                     modifier = Modifier
-                      .size(21.dp)
+                      .size(22.dp)
                       .clip(CircleShape)
                       .background(if (!settings.darkTheme) colors.emerald else Color.Transparent),
                     contentAlignment = Alignment.Center,
@@ -468,18 +498,18 @@ fun SettingsScreen(
                       imageVector = Icons.Filled.LightMode,
                       contentDescription = "Light",
                       tint = if (!settings.darkTheme) Color(0xFF041209) else colors.textMuted,
-                      modifier = Modifier.size(12.dp),
+                      modifier = Modifier.size(13.dp),
                     )
                   }
                 }
               }
             }
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
               text = "Switch between the dark and light palettes",
               color = colors.textMuted,
-              fontSize = 10.sp,
-              lineHeight = 12.5.sp,
+              fontSize = subtitleSize,
+              lineHeight = subtitleLineHeight,
               maxLines = 2,
               overflow = TextOverflow.Ellipsis,
             )
@@ -497,6 +527,7 @@ fun SettingsScreen(
           onClick = { showWallpaperSheet = true },
           testTag = "setting_wallpaper_mode",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
 
@@ -504,12 +535,12 @@ fun SettingsScreen(
 
       // ENGINE section
       SectionHeader(Icons.Filled.Memory, "ENGINE")
-      Spacer(Modifier.height(7.dp))
+      Spacer(Modifier.height(headerGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 1.14f, fallbackMinHeight = 92.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         EngineTile(
           modifier = Modifier
@@ -522,6 +553,7 @@ fun SettingsScreen(
           onClick = { activeModal = SettingsModalType.MTU },
           testTag = "setting_mtu",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
         EngineTile(
           modifier = Modifier
@@ -534,14 +566,15 @@ fun SettingsScreen(
           onClick = { activeModal = SettingsModalType.DNS },
           testTag = "setting_dns_servers",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
       Spacer(Modifier.height(rowGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 1.14f, fallbackMinHeight = 92.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         EngineTile(
           modifier = Modifier
@@ -554,6 +587,7 @@ fun SettingsScreen(
           onClick = { activeModal = SettingsModalType.PING_PROBE },
           testTag = "setting_ping_target",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
         EngineTile(
           modifier = Modifier
@@ -566,14 +600,15 @@ fun SettingsScreen(
           onClick = { activeModal = SettingsModalType.KEEPALIVE },
           testTag = "setting_keepalive",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
       Spacer(Modifier.height(rowGap))
       Row(
         modifier = Modifier
           .fillMaxWidth()
-          .height(IntrinsicSize.Max),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+          .rowSizing(weight = 1.14f, fallbackMinHeight = 92.dp),
+        horizontalArrangement = Arrangement.spacedBy(colGap),
       ) {
         EngineTile(
           modifier = Modifier
@@ -586,6 +621,7 @@ fun SettingsScreen(
           onClick = onOpenSplitTunnel,
           testTag = "setting_split_tunnel",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
         EngineTile(
           modifier = Modifier
@@ -598,11 +634,14 @@ fun SettingsScreen(
           onClick = onOpenRouteRules,
           testTag = "setting_direct_block",
           verticalPadding = cardPadV,
+          compact = compactSinglePage,
         )
       }
       Spacer(Modifier.height(rowGap))
       EngineTile(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+          .fillMaxWidth()
+          .rowSizing(weight = 0.97f, fallbackMinHeight = 84.dp),
         icon = Icons.Filled.Memory,
         title = "TLS & Mux",
         subtitle = "Fragment the ClientHello, reuse connections",
@@ -610,6 +649,7 @@ fun SettingsScreen(
         onClick = { activeModal = SettingsModalType.ENGINE_TUNABLES },
         testTag = "setting_tls_mux",
         verticalPadding = cardPadV,
+        compact = compactSinglePage,
       )
     }
   }
@@ -731,16 +771,17 @@ private fun SectionHeader(icon: ImageVector, label: String) {
 private fun IconBadge(
   icon: ImageVector,
   circle: Boolean = false,
+  compact: Boolean = false,
 ) {
   val colors = LocalNexoraColors.current
-  val shape = if (circle) CircleShape else RoundedCornerShape(7.dp)
+  val shape = if (circle) CircleShape else RoundedCornerShape(8.dp)
   Surface(
-    modifier = Modifier.size(25.dp),
+    modifier = Modifier.size(if (compact) 24.dp else 27.dp),
     shape = shape,
     color = colors.emeraldContainer,
   ) {
     Box(contentAlignment = Alignment.Center) {
-      Icon(icon, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
+      Icon(icon, null, tint = colors.emerald, modifier = Modifier.size(if (compact) 14.dp else 15.dp))
     }
   }
 }
@@ -754,8 +795,8 @@ internal fun CompactPillSwitch(
   val colors = LocalNexoraColors.current
   Box(
     modifier = modifier
-      .width(42.dp)
-      .height(24.dp)
+      .width(44.dp)
+      .height(25.dp)
       .clip(CircleShape)
       .background(if (checked) colors.emerald else colors.cardElevated)
       .clickable { onCheckedChange(!checked) }
@@ -764,7 +805,7 @@ internal fun CompactPillSwitch(
   ) {
     Box(
       modifier = Modifier
-        .size(18.dp)
+        .size(19.dp)
         .clip(CircleShape)
         .background(if (checked) Color(0xFF041209) else colors.textMuted),
     )
@@ -781,15 +822,16 @@ private fun ConnectionToggleCard(
   testTag: String,
   verticalPadding: Dp,
   modifier: Modifier = Modifier,
+  compact: Boolean = false,
 ) {
   val colors = LocalNexoraColors.current
   val cardContainer = if (checked) lerp(colors.card, colors.emeraldContainer, 0.42f) else colors.card
   Surface(
     modifier = modifier
-      .clip(RoundedCornerShape(15.dp))
+      .clip(RoundedCornerShape(16.dp))
       .clickable { onCheckedChange(!checked) }
       .testTag(testTag),
-    shape = RoundedCornerShape(15.dp),
+    shape = RoundedCornerShape(16.dp),
     color = cardContainer,
     border = BorderStroke(
       width = if (checked) 1.3.dp else 1.dp,
@@ -799,7 +841,7 @@ private fun ConnectionToggleCard(
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = 12.dp, vertical = verticalPadding),
+        .padding(horizontal = 13.dp, vertical = verticalPadding),
       verticalArrangement = Arrangement.SpaceBetween,
     ) {
       Row(
@@ -810,14 +852,14 @@ private fun ConnectionToggleCard(
         Row(
           modifier = Modifier.weight(1f),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          IconBadge(icon, circle = true)
+          IconBadge(icon, circle = true, compact = compact)
           Text(
             text = title,
             color = colors.textPrimary,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 12.5.sp,
+            fontSize = if (compact) 12.5.sp else 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
@@ -825,12 +867,12 @@ private fun ConnectionToggleCard(
         Spacer(Modifier.width(4.dp))
         CompactPillSwitch(checked = checked, onCheckedChange = onCheckedChange)
       }
-      Spacer(Modifier.height(5.dp))
+      Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
       Text(
         text = subtitle,
         color = colors.textMuted,
-        fontSize = 9.8.sp,
-        lineHeight = 12.sp,
+        fontSize = if (compact) 9.8.sp else 10.5.sp,
+        lineHeight = if (compact) 11.5.sp else 13.sp,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
@@ -848,21 +890,22 @@ private fun EngineTile(
   verticalPadding: Dp,
   modifier: Modifier = Modifier,
   testTag: String? = null,
+  compact: Boolean = false,
 ) {
   val colors = LocalNexoraColors.current
   Surface(
     modifier = modifier
-      .clip(RoundedCornerShape(15.dp))
+      .clip(RoundedCornerShape(16.dp))
       .clickable(onClick = onClick)
       .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-    shape = RoundedCornerShape(15.dp),
+    shape = RoundedCornerShape(16.dp),
     color = colors.card,
     border = BorderStroke(1.dp, colors.cardBorder),
   ) {
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(horizontal = 12.dp, vertical = verticalPadding),
+        .padding(horizontal = 13.dp, vertical = verticalPadding),
       verticalArrangement = Arrangement.SpaceBetween,
     ) {
       Row(
@@ -873,35 +916,35 @@ private fun EngineTile(
         Row(
           modifier = Modifier.weight(1f),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(7.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          IconBadge(icon, circle = false)
+          IconBadge(icon, circle = false, compact = compact)
           Text(
             text = title,
             color = colors.textPrimary,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 12.5.sp,
+            fontSize = if (compact) 12.5.sp else 13.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
         }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textDim, modifier = Modifier.size(16.dp))
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.textDim, modifier = Modifier.size(17.dp))
       }
-      Spacer(Modifier.height(4.dp))
+      Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
       Text(
         text = subtitle,
         color = colors.textMuted,
-        fontSize = 9.8.sp,
-        lineHeight = 12.sp,
+        fontSize = if (compact) 9.8.sp else 10.5.sp,
+        lineHeight = if (compact) 11.5.sp else 13.sp,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
       )
-      Spacer(Modifier.height(3.dp))
+      Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
       Text(
         text = value,
         color = colors.textPrimary,
         fontFamily = JetBrainsMonoFontFamily,
-        fontSize = 11.sp,
+        fontSize = if (compact) 11.sp else 11.5.sp,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

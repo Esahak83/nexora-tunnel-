@@ -112,14 +112,6 @@ private fun NexoraRootApp(
   val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
   var mountMainContent by remember { mutableStateOf(!showSplash) }
 
-  LaunchedEffect(Unit) {
-    if (!mountMainContent) {
-      withFrameNanos { }
-      delay(120L)
-      mountMainContent = true
-    }
-  }
-
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -135,9 +127,10 @@ private fun NexoraRootApp(
     AnimatedVisibility(
       visible = showSplash,
       enter = EnterTransition.None,
-      exit = fadeOut(animationSpec = tween(durationMillis = 260)),
+      exit = fadeOut(animationSpec = tween(durationMillis = 280)),
     ) {
       SplashProtectionScreen(
+        onPrepareMainContent = { mountMainContent = true },
         onAnimationFinished = viewModel::onSplashAnimationFinished,
       )
     }

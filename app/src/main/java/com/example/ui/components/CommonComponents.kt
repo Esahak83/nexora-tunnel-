@@ -55,7 +55,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +101,7 @@ import kotlin.math.sin
 
 @Composable
 fun SplashProtectionScreen(
+  onPrepareMainContent: () -> Unit = {},
   onAnimationFinished: () -> Unit = {},
 ) {
   val bgNavy = Color(0xFF060C1A)
@@ -106,22 +110,33 @@ fun SplashProtectionScreen(
   val badgeBg = DarkNexoraColors.emeraldContainer
   val badgeTrack = DarkNexoraColors.cardBorder
   val progressAnim = remember { Animatable(0f) }
+  var preparedMain by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
+    withFrameNanos { }
+    withFrameNanos { }
+    progressAnim.animateTo(
+      targetValue = 0.78f,
+      animationSpec = tween(durationMillis = 1600, easing = LinearEasing),
+    )
+    if (!preparedMain) {
+      preparedMain = true
+      onPrepareMainContent()
+    }
     progressAnim.animateTo(
       targetValue = 1f,
-      animationSpec = tween(durationMillis = 2850, easing = LinearEasing),
+      animationSpec = tween(durationMillis = 480, easing = LinearEasing),
     )
-    kotlinx.coroutines.delay(180L)
+    withFrameNanos { }
     onAnimationFinished()
   }
 
   val p = progressAnim.value
-  val shieldProgress = FastOutSlowInEasing.transform((p / 0.30f).coerceIn(0f, 1f))
-  val textAlpha = FastOutSlowInEasing.transform(((p - 0.24f) / 0.22f).coerceIn(0f, 1f))
-  val textScale = 0.88f + 0.12f * textAlpha
-  val ringProgress = FastOutSlowInEasing.transform(((p - 0.45f) / 0.32f).coerceIn(0f, 1f))
-  val lockRaw = ((p - 0.72f) / 0.18f).coerceIn(0f, 1f)
+  val shieldReveal = FastOutSlowInEasing.transform((p / 0.36f).coerceIn(0f, 1f))
+  val textAlpha = FastOutSlowInEasing.transform((p / 0.30f).coerceIn(0f, 1f)).let { 0.28f + 0.72f * it }
+  val textScale = 0.90f + 0.10f * FastOutSlowInEasing.transform((p / 0.32f).coerceIn(0f, 1f))
+  val ringProgress = FastOutSlowInEasing.transform(((p - 0.22f) / 0.40f).coerceIn(0f, 1f))
+  val lockRaw = ((p - 0.50f) / 0.24f).coerceIn(0f, 1f)
   val lockScale = if (lockRaw <= 0f) {
     0f
   } else {
@@ -159,7 +174,22 @@ fun SplashProtectionScreen(
           val cx = w / 2f
           val cy = h / 2f
 
-          // Large bold heraldic shield proportions matching img_nexora_logo & demo video
+          // Subtle luminous backdrop behind shield from Frame 1 so screen never appears dead/black
+          drawCircle(
+            brush = Brush.radialGradient(
+              colors = listOf(
+                neonLime.copy(alpha = 0.08f + 0.07f * p),
+                badgeGreen.copy(alpha = 0.04f),
+                Color.Transparent,
+              ),
+              center = Offset(cx, cy),
+              radius = w * 0.48f,
+            ),
+            radius = w * 0.48f,
+            center = Offset(cx, cy),
+          )
+
+          // Large bold heraldic shield proportions matching img_nexora_logo
           val topPeakY = cy - h * 0.315f
           val topShoulderY = cy - h * 0.220f
           val sideX = w * 0.285f
@@ -210,8 +240,8 @@ fun SplashProtectionScreen(
           val orbitPivot = Offset(cx, cy + h * 0.045f)
 
           // 1. Back arc of orbital ring behind the shield
-          if (ringProgress > 0.15f) {
-            val backAlpha = ((ringProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+          if (ringProgress > 0.10f) {
+            val backAlpha = ((ringProgress - 0.10f) / 0.90f).coerceIn(0f, 1f)
             rotate(degrees = -22f, pivot = orbitPivot) {
               val backPath = Path().apply {
                 addArc(orbitRect, startAngleDegrees = 195f, sweepAngleDegrees = 135f)
@@ -232,36 +262,43 @@ fun SplashProtectionScreen(
           // 2. Mask shield interior so back orbital arc sits behind the shield
           drawPath(path = fullShieldPath, color = bgNavy)
 
-          // 3. Draw symmetrical shield outline with sharp architectural corners
-          if (shieldProgress > 0f) {
-            val strokeW = 8.dp.toPx()
-            val glowW = 16.dp.toPx()
+          // 2b. Full shield base outline visible from Frame 1 so it never starts as a disconnected V/chevron
+          val strokeW = 8.dp.toPx()
+          val glowW = 16.dp.toPx()
+          drawPath(
+            path = fullShieldPath,
+            color = neonLime.copy(alpha = 0.26f + 0.10f * shieldReveal),
+            style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+          )
+
+          // 3. Bright symmetrical shield trace sweeping cleanly around full shield outline
+          if (shieldReveal > 0f) {
             val leftMeasure = PathMeasure().apply { setPath(leftHalfPath, false) }
             val rightMeasure = PathMeasure().apply { setPath(rightHalfPath, false) }
             val leftDrawn = Path()
             val rightDrawn = Path()
-            leftMeasure.getSegment(0f, leftMeasure.length * shieldProgress, leftDrawn, true)
-            rightMeasure.getSegment(0f, rightMeasure.length * shieldProgress, rightDrawn, true)
+            leftMeasure.getSegment(0f, leftMeasure.length * shieldReveal, leftDrawn, true)
+            rightMeasure.getSegment(0f, rightMeasure.length * shieldReveal, rightDrawn, true)
 
             drawPath(
               path = leftDrawn,
-              color = neonLime.copy(alpha = 0.20f * shieldProgress),
-              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+              color = neonLime.copy(alpha = 0.22f * shieldReveal),
+              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
             drawPath(
               path = rightDrawn,
-              color = neonLime.copy(alpha = 0.20f * shieldProgress),
-              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+              color = neonLime.copy(alpha = 0.22f * shieldReveal),
+              style = Stroke(width = glowW, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
             drawPath(
               path = leftDrawn,
               color = neonLime,
-              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
             drawPath(
               path = rightDrawn,
               color = neonLime,
-              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Miter),
+              style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
           }
 
@@ -866,7 +903,7 @@ fun FloatingPillBottomNav(
   Box(
     modifier = modifier
       .fillMaxWidth()
-      .padding(horizontal = 14.dp, vertical = 6.dp),
+      .padding(horizontal = 16.dp, vertical = 6.dp),
   ) {
     Surface(
       modifier = Modifier.fillMaxWidth(),
