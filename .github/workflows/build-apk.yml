@@ -34,6 +34,21 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Configure Build Secrets (.env)
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] || [ -n "$TELEGRAM_CHAT_ID" ]; then
+            : > .env
+            if [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+              printf "TELEGRAM_BOT_TOKEN=%s\n" "$TELEGRAM_BOT_TOKEN" >> .env
+            fi
+            if [ -n "$TELEGRAM_CHAT_ID" ]; then
+              printf "TELEGRAM_CHAT_ID=%s\n" "$TELEGRAM_CHAT_ID" >> .env
+            fi
+          fi
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
 
