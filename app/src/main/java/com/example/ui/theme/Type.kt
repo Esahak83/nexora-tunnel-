@@ -27,6 +27,13 @@ val JetBrainsMonoFontFamily = FontFamily(
   Font(R.font.jetbrains_mono, FontWeight.Bold),
 )
 
+val HindSiliguriFontFamily = FontFamily(
+  Font(R.font.hind_siliguri, FontWeight.Normal),
+  Font(R.font.hind_siliguri_medium, FontWeight.Medium),
+  Font(R.font.hind_siliguri_semibold, FontWeight.SemiBold),
+  Font(R.font.hind_siliguri_bold, FontWeight.Bold),
+)
+
 val Typography = Typography(
   displayMedium = TextStyle(
     fontFamily = JetBrainsMonoFontFamily,

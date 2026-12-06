@@ -93,11 +93,13 @@ import com.example.data.ConnectionStatus
 import com.example.data.FetchingModalState
 import com.example.ui.MainTab
 import com.example.ui.theme.DarkNexoraColors
+import com.example.ui.theme.HindSiliguriFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 
 @Composable
 fun SplashProtectionScreen(
@@ -113,36 +115,37 @@ fun SplashProtectionScreen(
   var preparedMain by remember { mutableStateOf(false) }
 
   LaunchedEffect(Unit) {
-    withFrameNanos { }
-    withFrameNanos { }
     progressAnim.animateTo(
-      targetValue = 0.78f,
-      animationSpec = tween(durationMillis = 1600, easing = LinearEasing),
+      targetValue = 1f,
+      animationSpec = tween(durationMillis = 3000, easing = LinearEasing),
     )
     if (!preparedMain) {
       preparedMain = true
       onPrepareMainContent()
     }
-    progressAnim.animateTo(
-      targetValue = 1f,
-      animationSpec = tween(durationMillis = 480, easing = LinearEasing),
-    )
     withFrameNanos { }
+    withFrameNanos { }
+    delay(140L)
     onAnimationFinished()
   }
 
   val p = progressAnim.value
-  val shieldReveal = FastOutSlowInEasing.transform((p / 0.36f).coerceIn(0f, 1f))
-  val textAlpha = FastOutSlowInEasing.transform((p / 0.30f).coerceIn(0f, 1f)).let { 0.28f + 0.72f * it }
-  val textScale = 0.90f + 0.10f * FastOutSlowInEasing.transform((p / 0.32f).coerceIn(0f, 1f))
-  val ringProgress = FastOutSlowInEasing.transform(((p - 0.22f) / 0.40f).coerceIn(0f, 1f))
-  val lockRaw = ((p - 0.50f) / 0.24f).coerceIn(0f, 1f)
+  val shieldReveal = FastOutSlowInEasing.transform((p / 0.42f).coerceIn(0f, 1f))
+  val textAlpha = FastOutSlowInEasing.transform((p / 0.36f).coerceIn(0f, 1f)).let { 0.45f + 0.55f * it }
+  val textScale = 0.94f + 0.06f * FastOutSlowInEasing.transform((p / 0.36f).coerceIn(0f, 1f))
+  val ringProgress = FastOutSlowInEasing.transform(((p - 0.22f) / 0.44f).coerceIn(0f, 1f))
+  val lockRaw = ((p - 0.54f) / 0.24f).coerceIn(0f, 1f)
   val lockScale = if (lockRaw <= 0f) {
     0f
   } else {
-    val s = 1.70158f
+    val s = 1.65f
     val t = lockRaw - 1f
     (t * t * ((s + 1f) * t + s) + 1f).coerceAtLeast(0f)
+  }
+  val finishPulse = if (p > 0.78f) {
+    sin(((p - 0.78f) / 0.22f) * Math.PI).toFloat().coerceAtLeast(0f) * 0.08f
+  } else {
+    0f
   }
 
   Column(
@@ -178,8 +181,8 @@ fun SplashProtectionScreen(
           drawCircle(
             brush = Brush.radialGradient(
               colors = listOf(
-                neonLime.copy(alpha = 0.08f + 0.07f * p),
-                badgeGreen.copy(alpha = 0.04f),
+                neonLime.copy(alpha = 0.11f + 0.07f * p + finishPulse),
+                badgeGreen.copy(alpha = 0.05f),
                 Color.Transparent,
               ),
               center = Offset(cx, cy),
@@ -267,8 +270,8 @@ fun SplashProtectionScreen(
           val glowW = 16.dp.toPx()
           drawPath(
             path = fullShieldPath,
-            color = neonLime.copy(alpha = 0.26f + 0.10f * shieldReveal),
-            style = Stroke(width = strokeW * 0.85f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = neonLime.copy(alpha = 0.34f + 0.12f * shieldReveal + finishPulse),
+            style = Stroke(width = strokeW * 0.90f, cap = StrokeCap.Round, join = StrokeJoin.Round),
           )
 
           // 3. Bright symmetrical shield trace sweeping cleanly around full shield outline
@@ -517,10 +520,12 @@ fun TelegramAnnouncementDialog(
           Spacer(Modifier.height(10.dp))
           Text(
             text = body,
-            style = MaterialTheme.typography.bodyLarge,
             color = colors.textMuted,
+            fontFamily = HindSiliguriFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 15.sp,
+            lineHeight = 24.sp,
             textAlign = TextAlign.Center,
-            lineHeight = 22.sp,
           )
           Spacer(Modifier.height(20.dp))
           Row(
@@ -662,6 +667,8 @@ fun FetchingConfigsDialog(state: FetchingModalState) {
             .clip(RoundedCornerShape(50)),
           color = colors.emerald,
           trackColor = Color(0xFF1A281E),
+          gapSize = 0.dp,
+          drawStopIndicator = {},
         )
       }
     }

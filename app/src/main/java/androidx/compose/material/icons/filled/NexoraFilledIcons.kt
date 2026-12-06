@@ -2700,3 +2700,42 @@ val Icons.Filled.WorkspacePremium: ImageVector
     }
     return _workspacePremium!!
   }
+
+private var _timer: ImageVector? = null
+val Icons.Filled.Timer: ImageVector
+  get() {
+    _timer?.let { return it }
+    _timer = materialIcon(name = "Filled.Timer") {
+      materialPath {
+        moveTo(15.0f, 1.0f)
+        horizontalLineTo(9.0f)
+        verticalLineToRelative(2.0f)
+        horizontalLineToRelative(6.0f)
+        verticalLineTo(1.0f)
+        close()
+        moveTo(11.0f, 14.0f)
+        horizontalLineToRelative(2.0f)
+        verticalLineTo(8.0f)
+        horizontalLineToRelative(-2.0f)
+        verticalLineToRelative(6.0f)
+        close()
+        moveTo(19.03f, 7.39f)
+        lineToRelative(1.42f, -1.42f)
+        curveToRelative(-0.43f, -0.51f, -0.9f, -0.99f, -1.41f, -1.41f)
+        lineToRelative(-1.42f, 1.42f)
+        curveTo(16.07f, 4.74f, 14.12f, 4.0f, 12.0f, 4.0f)
+        curveToRelative(-4.97f, 0.0f, -9.0f, 4.03f, -9.0f, 9.0f)
+        reflectiveCurveToRelative(4.02f, 9.0f, 9.0f, 9.0f)
+        reflectiveCurveToRelative(9.0f, -4.03f, 9.0f, -9.0f)
+        curveToRelative(0.0f, -2.12f, -0.74f, -4.07f, -1.97f, -5.61f)
+        close()
+        moveTo(12.0f, 20.0f)
+        curveToRelative(-3.87f, 0.0f, -7.0f, -3.13f, -7.0f, -7.0f)
+        reflectiveCurveToRelative(3.13f, -7.0f, 7.0f, -7.0f)
+        reflectiveCurveToRelative(7.0f, 3.13f, 7.0f, 7.0f)
+        reflectiveCurveToRelative(-3.13f, 7.0f, -7.0f, 7.0f)
+        close()
+      }
+    }
+    return _timer!!
+  }

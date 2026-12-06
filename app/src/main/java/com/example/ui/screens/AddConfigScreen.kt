@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -13,14 +14,20 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,6 +76,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,11 +84,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -90,6 +101,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ConfigSerializer
+import com.example.data.OfficialTweakType
+import com.example.data.PayloadTemplates
 import com.example.data.ProtocolEngine
 import com.example.data.TunnelCategory
 import com.example.data.TunnelConfig
@@ -103,9 +116,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddConfigScreen(
   existingConfig: TunnelConfig?,
+  officialServers: List<TunnelConfig> = emptyList(),
+  allConfigs: List<TunnelConfig> = officialServers,
   onBack: () -> Unit,
   onSaveConfig: (TunnelConfig) -> Unit,
   onImportRawText: (String) -> Unit,
@@ -164,6 +180,23 @@ fun AddConfigScreen(
   var sni by remember(existingConfig) { mutableStateOf(existingConfig?.sni ?: "") }
   var flow by remember(existingConfig) { mutableStateOf(existingConfig?.flow ?: "") }
 
+  var useOfficialServer by remember(existingConfig) {
+    mutableStateOf(existingConfig?.useOfficialServer ?: false)
+  }
+  var selectedTweakType by remember(existingConfig) {
+    mutableStateOf(
+      OfficialTweakType.entries.firstOrNull {
+        it.label.equals(existingConfig?.tweakType, ignoreCase = true)
+      } ?: OfficialTweakType.CLOUDFRONT
+    )
+  }
+  var selectedOfficialServerId by remember(existingConfig, officialServers) {
+    mutableStateOf(
+      existingConfig?.officialServerId?.takeIf { id -> officialServers.any { it.id == id } }
+        ?: officialServers.firstOrNull()?.id.orEmpty()
+    )
+  }
+  var useSni by remember(existingConfig) { mutableStateOf(existingConfig?.useSni ?: false) }
   var useCustomPayload by remember(existingConfig) { mutableStateOf(existingConfig?.useCustomPayload ?: false) }
   var customPayload by remember(existingConfig) {
     mutableStateOf(
@@ -171,9 +204,20 @@ fun AddConfigScreen(
         ?: "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
     )
   }
+  var enhancedPayload by remember(existingConfig) { mutableStateOf(existingConfig?.enhancedPayload ?: false) }
+  var showAllTemplatesDialog by remember { mutableStateOf(false) }
+
   var useProxy by remember(existingConfig) { mutableStateOf(existingConfig?.useProxy ?: false) }
-  var proxyHost by remember(existingConfig) { mutableStateOf(existingConfig?.proxyHost ?: "") }
-  var proxyPortText by remember(existingConfig) { mutableStateOf((existingConfig?.proxyPort ?: 8080).toString()) }
+  var proxyHost by remember(existingConfig) {
+    mutableStateOf(
+      existingConfig?.proxyHost?.takeUnless { it.equals("[Default]", ignoreCase = true) } ?: ""
+    )
+  }
+  var proxyPortText by remember(existingConfig) {
+    mutableStateOf(
+      (existingConfig?.proxyPort ?: if (existingConfig?.useOfficialServer == true) 80 else 8080).toString()
+    )
+  }
 
   var tunnelOverDns by remember(existingConfig) { mutableStateOf(existingConfig?.tunnelOverDns ?: false) }
   var slowDnsNameserver by remember(existingConfig) { mutableStateOf(existingConfig?.slowDnsNameserver ?: "") }
@@ -185,7 +229,57 @@ fun AddConfigScreen(
   var testingHandshake by remember { mutableStateOf(false) }
   var handshakeResult by remember { mutableStateOf<HandshakeDiagnosticResult?>(null) }
 
+  val selectedOfficialServer = remember(selectedOfficialServerId, officialServers) {
+    officialServers.firstOrNull { it.id == selectedOfficialServerId } ?: officialServers.firstOrNull()
+  }
+
   fun buildNormalizedConfig(): TunnelConfig {
+    val now = System.currentTimeMillis()
+    if (useOfficialServer) {
+      val targetServer = selectedOfficialServer
+      val cleanProxyHost = proxyHost.trim().replace(Regex("\\s+"), "")
+      val effectiveProxyPort = proxyPortText.toIntOrNull() ?: 80
+      return TunnelConfig(
+        id = existingConfig?.id ?: UUID.randomUUID().toString(),
+        name = configName.trim(),
+        description = "Official • ${selectedTweakType.label}${targetServer?.let { " • ${it.name}" }.orEmpty()}",
+        countryCode = targetServer?.countryCode ?: existingConfig?.countryCode ?: "BD",
+        countryGroup = existingConfig?.countryGroup ?: "MY CONFIGS",
+        category = existingConfig?.category ?: TunnelCategory.MY_CONFIGS.name,
+        protocolEngine = targetServer?.protocolEngine ?: ProtocolEngine.SSH.name,
+        subProtocol = targetServer?.subProtocol ?: "SSH",
+        host = "",
+        port = 0,
+        uuid = "",
+        sshUsername = "",
+        sshPassword = "",
+        sshCompression = false,
+        ovpnProfileText = "",
+        ovpnRequiresAuth = false,
+        network = targetServer?.network ?: "TCP",
+        security = if (useSni || selectedTweakType == OfficialTweakType.SSL) "SSL" else "None",
+        sni = if (useSni) sni.trim() else "",
+        flow = "",
+        useOfficialServer = true,
+        officialServerId = targetServer?.id ?: selectedOfficialServerId,
+        tweakType = selectedTweakType.label,
+        useSni = useSni,
+        useCustomPayload = useCustomPayload,
+        customPayload = if (useCustomPayload) customPayload else "",
+        enhancedPayload = useCustomPayload && enhancedPayload,
+        useProxy = useProxy,
+        proxyHost = if (useProxy) cleanProxyHost.ifBlank { "[Default]" } else "",
+        proxyPort = effectiveProxyPort,
+        tunnelOverDns = false,
+        slowDnsNameserver = "",
+        slowDnsPublicKey = "",
+        dnsResolver = "",
+        expiresAtMillis = existingConfig?.expiresAtMillis ?: (now + 7L * 24 * 60 * 60 * 1000),
+        lastPingMs = handshakeResult?.latencyMs?.takeIf { it > 0 } ?: existingConfig?.lastPingMs,
+        createdAtMillis = existingConfig?.createdAtMillis ?: now,
+      )
+    }
+
     val ovpnParsed = if (selectedEngine == ProtocolEngine.OPENVPN && ovpnProfileText.isNotBlank()) {
       ConfigSerializer.parseOvpnText(ovpnProfileText)
     } else {
@@ -236,7 +330,6 @@ fun AddConfigScreen(
       useCustomPayload -> "${selectedEngine.displayName} • HTTP Payload"
       else -> "$effectiveSubProto • $effectiveNetwork"
     }
-    val now = System.currentTimeMillis()
     return TunnelConfig(
       id = existingConfig?.id ?: UUID.randomUUID().toString(),
       name = cleanName,
@@ -259,8 +352,12 @@ fun AddConfigScreen(
       sni = sni.trim(),
       flow = flow.trim(),
       useOfficialServer = false,
+      officialServerId = "",
+      tweakType = OfficialTweakType.CLOUDFRONT.label,
+      useSni = useSslTls,
       useCustomPayload = useCustomPayload,
       customPayload = customPayload,
+      enhancedPayload = useCustomPayload && enhancedPayload,
       useProxy = useProxy,
       proxyHost = proxyHost.trim().replace(Regex("\\s+"), ""),
       proxyPort = proxyPortText.toIntOrNull() ?: 8080,
@@ -303,8 +400,9 @@ fun AddConfigScreen(
     modifier = Modifier
       .fillMaxSize()
       .background(colors.canvas)
+      .then(if (showAllTemplatesDialog) Modifier.blur(20.dp) else Modifier)
       .statusBarsPadding()
-      .navigationBarsPadding(),
+      .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
   ) {
     // Top bar
     Row(
@@ -395,7 +493,7 @@ fun AddConfigScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, vless/vmess links, JSON feeds, and .nxt / .ovpn files.",
+              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, vless/vmess links, JSON feeds, and .nt / .dark / .nxt / .ovpn files.",
               color = colors.textMuted,
               fontSize = 13.sp,
               lineHeight = 18.sp,
@@ -436,81 +534,182 @@ fun AddConfigScreen(
         ) {
           Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
-          Text("Pick .nxt / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+          Text("Pick .nt / .dark / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
       } else {
-        // V2Ray | SSH | OpenVPN Protocol Selector
+        // Use an official server toggle card
         Surface(
           modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(16.dp),
+          shape = RoundedCornerShape(18.dp),
           color = colors.card,
-          border = BorderStroke(1.dp, colors.cardBorder),
+          border = BorderStroke(
+            1.dp,
+            if (useOfficialServer) colors.emerald.copy(alpha = 0.55f) else colors.cardBorder,
+          ),
         ) {
-          Row(modifier = Modifier.padding(4.dp)) {
-            listOf(
-              Triple(ProtocolEngine.V2RAY, "V2Ray", Icons.Filled.Bolt),
-              Triple(ProtocolEngine.SSH, "SSH", Icons.Filled.Terminal),
-              Triple(ProtocolEngine.OPENVPN, "OpenVPN", Icons.Filled.Public),
-            ).forEach { (eng, label, icon) ->
-              val active = selectedEngine == eng
-              Column(
-                modifier = Modifier
-                  .weight(1f)
-                  .clip(RoundedCornerShape(13.dp))
-                  .background(if (active) colors.emerald else Color.Transparent)
-                  .clickable {
-                    selectedEngine = eng
-                    when (eng) {
-                      ProtocolEngine.V2RAY -> {
-                        subProtocol = "VLESS"
-                        if (portText == "22" || portText == "1194") portText = "443"
-                      }
-                      ProtocolEngine.SSH -> {
-                        subProtocol = "SSH"
-                        if (portText == "443" || portText == "1194") portText = "22"
-                      }
-                      ProtocolEngine.OPENVPN -> {
-                        subProtocol = "OVPN"
-                        if (portText == "443" || portText == "22") portText = "1194"
-                      }
-                    }
-                  }
-                  .padding(vertical = 10.dp)
-                  .testTag("engine_tab_${eng.name.lowercase()}"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-              ) {
-                Icon(
-                  imageVector = icon,
-                  contentDescription = label,
-                  tint = if (active) Color(0xFF041209) else colors.textMuted,
-                  modifier = Modifier.size(18.dp),
-                )
-                Text(
-                  text = label,
-                  color = if (active) Color(0xFF041209) else colors.textMuted,
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 12.sp,
-                )
-              }
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+              Text(
+                text = "Use an official server",
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+              )
+              Text(
+                text = "Pick a tweak type -> it rides every official server supporting it (V2Ray, SSH or OpenVPN failover included).",
+                color = colors.textMuted,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+              )
             }
+            Switch(
+              checked = useOfficialServer,
+              onCheckedChange = { enabled ->
+                useOfficialServer = enabled
+                validationError = null
+                handshakeResult = null
+                if (enabled) {
+                  if (proxyPortText == "8080" && existingConfig == null) {
+                    proxyPortText = "80"
+                  }
+                  if (selectedOfficialServerId.isBlank() && officialServers.isNotEmpty()) {
+                    selectedOfficialServerId = officialServers.first().id
+                  }
+                } else {
+                  if (proxyPortText == "80" && existingConfig == null) {
+                    proxyPortText = "8080"
+                  }
+                }
+              },
+              colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = colors.emerald,
+              ),
+              modifier = Modifier.testTag("use_official_server_switch"),
+            )
           }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        Text("Configuration Name", color = colors.textMuted, fontSize = 12.sp)
-        Spacer(Modifier.height(6.dp))
-        NexoraField(
-          value = configName,
-          onValueChange = { configName = it },
-          placeholder = "My fast server",
-          testTag = "config_name_input",
-        )
+        if (useOfficialServer) {
+          OfficialServerFormContent(
+            selectedTweakType = selectedTweakType,
+            onSelectTweakType = { selectedTweakType = it },
+            officialServers = officialServers,
+            selectedOfficialServer = selectedOfficialServer,
+            onSelectOfficialServer = { selectedOfficialServerId = it.id },
+            useSni = useSni,
+            onUseSniChange = { useSni = it },
+            sni = sni,
+            onSniChange = { sni = it },
+            useCustomPayload = useCustomPayload,
+            onUseCustomPayloadChange = {
+              useCustomPayload = it
+              if (it && customPayload.isBlank()) {
+                customPayload = "GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]"
+              }
+            },
+            customPayload = customPayload,
+            onCustomPayloadChange = { customPayload = it },
+            enhancedPayload = enhancedPayload,
+            onEnhancedPayloadChange = { enhancedPayload = it },
+            onOpenAllTemplates = { showAllTemplatesDialog = true },
+            useProxy = useProxy,
+            onUseProxyChange = { useProxy = it },
+            proxyHost = proxyHost,
+            onProxyHostChange = { proxyHost = it },
+            proxyPortText = proxyPortText,
+            onProxyPortChange = { proxyPortText = it },
+            configName = configName,
+            onConfigNameChange = {
+              configName = it
+              validationError = null
+            },
+          )
+        } else {
+          // V2Ray | SSH | OpenVPN Protocol Selector
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.cardBorder),
+          ) {
+            Row(modifier = Modifier.padding(4.dp)) {
+              listOf(
+                Triple(ProtocolEngine.V2RAY, "V2Ray", Icons.Filled.Bolt),
+                Triple(ProtocolEngine.SSH, "SSH", Icons.Filled.Terminal),
+                Triple(ProtocolEngine.OPENVPN, "OpenVPN", Icons.Filled.Public),
+              ).forEach { (eng, label, icon) ->
+                val active = selectedEngine == eng
+                Column(
+                  modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (active) colors.emerald else Color.Transparent)
+                    .clickable {
+                      selectedEngine = eng
+                      when (eng) {
+                        ProtocolEngine.V2RAY -> {
+                          subProtocol = "VLESS"
+                          if (portText == "22" || portText == "1194") portText = "443"
+                        }
+                        ProtocolEngine.SSH -> {
+                          subProtocol = "SSH"
+                          if (portText == "443" || portText == "1194") portText = "22"
+                        }
+                        ProtocolEngine.OPENVPN -> {
+                          subProtocol = "OVPN"
+                          if (portText == "443" || portText == "22") portText = "1194"
+                        }
+                      }
+                    }
+                    .padding(vertical = 10.dp)
+                    .testTag("engine_tab_${eng.name.lowercase()}"),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (active) Color(0xFF041209) else colors.textMuted,
+                    modifier = Modifier.size(18.dp),
+                  )
+                  Text(
+                    text = label,
+                    color = if (active) Color(0xFF041209) else colors.textMuted,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                  )
+                }
+              }
+            }
+          }
 
-        Spacer(Modifier.height(14.dp))
+          Spacer(Modifier.height(14.dp))
 
-        when (selectedEngine) {
+          Text("Configuration Name", color = colors.textMuted, fontSize = 12.sp)
+          Spacer(Modifier.height(6.dp))
+          NexoraField(
+            value = configName,
+            onValueChange = {
+              configName = it
+              validationError = null
+            },
+            placeholder = "My fast server",
+            testTag = "config_name_input",
+          )
+
+          Spacer(Modifier.height(14.dp))
+        }
+
+        if (!useOfficialServer) when (selectedEngine) {
           ProtocolEngine.V2RAY -> {
             // QUICK IMPORT (Screenshots 3 & 4)
             SectionLabel(Icons.Filled.Bolt, "QUICK IMPORT")
@@ -687,6 +886,11 @@ fun AddConfigScreen(
                   PayloadInputBlock(
                     payload = customPayload,
                     onPayloadChange = { customPayload = it },
+                    enhancedPayload = enhancedPayload,
+                    onEnhancedPayloadChange = { enhancedPayload = it },
+                    onOpenAllTemplates = { showAllTemplatesDialog = true },
+                    fieldTestTag = "v2ray_payload_input",
+                    enhancedSwitchTestTag = "v2ray_enhanced_payload_switch",
                   )
                 }
 
@@ -845,6 +1049,11 @@ fun AddConfigScreen(
                   PayloadInputBlock(
                     payload = customPayload,
                     onPayloadChange = { customPayload = it },
+                    enhancedPayload = enhancedPayload,
+                    onEnhancedPayloadChange = { enhancedPayload = it },
+                    onOpenAllTemplates = { showAllTemplatesDialog = true },
+                    fieldTestTag = "ssh_payload_input",
+                    enhancedSwitchTestTag = "ssh_enhanced_payload_switch",
                   )
                 }
 
@@ -1074,6 +1283,11 @@ fun AddConfigScreen(
                   PayloadInputBlock(
                     payload = customPayload,
                     onPayloadChange = { customPayload = it },
+                    enhancedPayload = enhancedPayload,
+                    onEnhancedPayloadChange = { enhancedPayload = it },
+                    onOpenAllTemplates = { showAllTemplatesDialog = true },
+                    fieldTestTag = "ovpn_payload_input",
+                    enhancedSwitchTestTag = "ovpn_enhanced_payload_switch",
                   )
                 }
 
@@ -1169,7 +1383,7 @@ fun AddConfigScreen(
           onClick = {
             if (testingHandshake) return@OutlinedButton
             val draft = buildNormalizedConfig()
-            val err = draft.validateForConnect()
+            val err = draft.validateForConnect(allConfigs)
             if (err != null) {
               validationError = err
               handshakeResult = null
@@ -1180,7 +1394,7 @@ fun AddConfigScreen(
             testingHandshake = true
             scope.launch {
               val res = withContext(Dispatchers.IO) {
-                ProtocolProbeEngine.runConfigHandshake(draft)
+                ProtocolProbeEngine.runConfigHandshake(draft, allConfigs = allConfigs)
               }
               handshakeResult = res
               testingHandshake = false
@@ -1214,8 +1428,13 @@ fun AddConfigScreen(
 
         Button(
           onClick = {
+            if (configName.trim().isBlank()) {
+              validationError = "Name is required."
+              onShowToast("Name is required.")
+              return@Button
+            }
             val saved = buildNormalizedConfig()
-            val err = saved.validateForConnect()
+            val err = saved.validateForConnect(allConfigs)
             if (err != null) {
               validationError = err
               onShowToast(err)
@@ -1240,6 +1459,323 @@ fun AddConfigScreen(
       }
     }
   }
+
+  if (showAllTemplatesDialog) {
+    AllPayloadTemplatesDialog(
+      onSelectTemplate = { entry ->
+        customPayload = entry.template
+        onShowToast("Inserted ${entry.name}")
+      },
+      onDismiss = { showAllTemplatesDialog = false },
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OfficialServerFormContent(
+  selectedTweakType: OfficialTweakType,
+  onSelectTweakType: (OfficialTweakType) -> Unit,
+  officialServers: List<TunnelConfig>,
+  selectedOfficialServer: TunnelConfig?,
+  onSelectOfficialServer: (TunnelConfig) -> Unit,
+  useSni: Boolean,
+  onUseSniChange: (Boolean) -> Unit,
+  sni: String,
+  onSniChange: (String) -> Unit,
+  useCustomPayload: Boolean,
+  onUseCustomPayloadChange: (Boolean) -> Unit,
+  customPayload: String,
+  onCustomPayloadChange: (String) -> Unit,
+  enhancedPayload: Boolean,
+  onEnhancedPayloadChange: (Boolean) -> Unit,
+  onOpenAllTemplates: () -> Unit,
+  useProxy: Boolean,
+  onUseProxyChange: (Boolean) -> Unit,
+  proxyHost: String,
+  onProxyHostChange: (String) -> Unit,
+  proxyPortText: String,
+  onProxyPortChange: (String) -> Unit,
+  configName: String,
+  onConfigNameChange: (String) -> Unit,
+) {
+  val colors = LocalNexoraColors.current
+  var tweakMenuExpanded by remember { mutableStateOf(false) }
+  var serverMenuExpanded by remember { mutableStateOf(false) }
+
+  Text("Tweak type", color = colors.textMuted, fontSize = 12.sp)
+  Spacer(Modifier.height(6.dp))
+  Box {
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(14.dp))
+        .clickable { tweakMenuExpanded = true }
+        .testTag("tweak_type_dropdown"),
+      shape = RoundedCornerShape(14.dp),
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.cardBorder),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "[${selectedTweakType.label}]",
+          color = colors.textPrimary,
+          fontFamily = JetBrainsMonoFontFamily,
+          fontWeight = FontWeight.SemiBold,
+          fontSize = 14.sp,
+        )
+        Icon(
+          imageVector = Icons.Filled.KeyboardArrowDown,
+          contentDescription = "Select Tweak type",
+          tint = colors.textMuted,
+        )
+      }
+    }
+    DropdownMenu(
+      expanded = tweakMenuExpanded,
+      onDismissRequest = { tweakMenuExpanded = false },
+    ) {
+      OfficialTweakType.entries.forEach { entry ->
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = "[${entry.label}]",
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+              )
+              Text(
+                text = entry.description,
+                color = colors.textMuted,
+                fontSize = 11.5.sp,
+              )
+            }
+          },
+          onClick = {
+            onSelectTweakType(entry)
+            tweakMenuExpanded = false
+          },
+        )
+      }
+    }
+  }
+  Spacer(Modifier.height(6.dp))
+  Text(
+    text = "Description: ${selectedTweakType.description}",
+    color = colors.textMuted,
+    fontSize = 12.sp,
+  )
+
+  Spacer(Modifier.height(14.dp))
+
+  Text("Server to ride", color = colors.textMuted, fontSize = 12.sp)
+  Spacer(Modifier.height(6.dp))
+  Box {
+    val selectedSummary = selectedOfficialServer?.let { srv ->
+      "${srv.name} (${srv.primarySummaryLabel()}/${srv.network})"
+    } ?: "No official servers available"
+    Surface(
+      modifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(14.dp))
+        .clickable(enabled = officialServers.isNotEmpty()) { serverMenuExpanded = true }
+        .testTag("official_server_dropdown"),
+      shape = RoundedCornerShape(14.dp),
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.cardBorder),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = 14.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = selectedSummary,
+          color = colors.textPrimary,
+          fontWeight = FontWeight.Medium,
+          fontSize = 13.5.sp,
+          modifier = Modifier.weight(1f),
+        )
+        Icon(
+          imageVector = Icons.Filled.KeyboardArrowDown,
+          contentDescription = "Select Server to ride",
+          tint = colors.textMuted,
+        )
+      }
+    }
+    DropdownMenu(
+      expanded = serverMenuExpanded,
+      onDismissRequest = { serverMenuExpanded = false },
+    ) {
+      officialServers.forEach { srv ->
+        DropdownMenuItem(
+          text = {
+            Column {
+              Text(
+                text = srv.name,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+              )
+              Text(
+                text = "${srv.primarySummaryLabel()} • ${srv.network}${if (srv.category == TunnelCategory.VIP.name) " • VIP" else ""}",
+                color = colors.emerald,
+                fontSize = 11.5.sp,
+              )
+            }
+          },
+          onClick = {
+            onSelectOfficialServer(srv)
+            serverMenuExpanded = false
+          },
+        )
+      }
+    }
+  }
+  Spacer(Modifier.height(6.dp))
+  if (selectedOfficialServer != null) {
+    Text(
+      text = "Rides ${selectedOfficialServer.name} (${selectedOfficialServer.primarySummaryLabel()}/${selectedOfficialServer.network})",
+      color = colors.emerald,
+      fontSize = 12.sp,
+      fontWeight = FontWeight.Medium,
+    )
+  }
+
+  Spacer(Modifier.height(14.dp))
+
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(14.dp),
+    color = colors.emeraldContainer.copy(alpha = 0.35f),
+    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.5f)),
+  ) {
+    Row(
+      modifier = Modifier.padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.Filled.Info,
+        contentDescription = null,
+        tint = colors.emerald,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = "Only these fields are saved/shared. Official server address, port and credentials are resolved from the live feed at connect time.",
+        color = colors.textPrimary.copy(alpha = 0.9f),
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+      )
+    }
+  }
+
+  Spacer(Modifier.height(16.dp))
+
+  SectionLabel(Icons.Filled.Security, "TWEAK FIELDS")
+  Spacer(Modifier.height(8.dp))
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    color = colors.card,
+    border = BorderStroke(1.dp, colors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      ToggleFeatureRow(
+        icon = Icons.Filled.Lock,
+        title = "Use SNI",
+        subtitle = "Override the official endpoint SNI / serverName.",
+        checked = useSni,
+        onCheckedChange = onUseSniChange,
+        testTag = "official_use_sni_switch",
+      )
+      if (useSni) {
+        Text("SNI / Bug Host", color = colors.textMuted, fontSize = 12.sp)
+        NexoraField(
+          value = sni,
+          onValueChange = onSniChange,
+          placeholder = "sni.host.com",
+          testTag = "official_sni_input",
+        )
+      }
+
+      ToggleFeatureRow(
+        icon = Icons.Filled.Http,
+        title = "Use Payload",
+        subtitle = "Inject a custom HTTP payload before the tunnel handshake.",
+        checked = useCustomPayload,
+        onCheckedChange = onUseCustomPayloadChange,
+        testTag = "official_use_payload_switch",
+      )
+      if (useCustomPayload) {
+        PayloadInputBlock(
+          payload = customPayload,
+          onPayloadChange = onCustomPayloadChange,
+          enhancedPayload = enhancedPayload,
+          onEnhancedPayloadChange = onEnhancedPayloadChange,
+          onOpenAllTemplates = onOpenAllTemplates,
+          fieldTestTag = "official_payload_input",
+          enhancedSwitchTestTag = "official_enhanced_payload_switch",
+        )
+      }
+
+      ToggleFeatureRow(
+        icon = Icons.Filled.Hub,
+        title = "Use Proxy / Front Host",
+        subtitle = "Dial a bug/proxy host instead of the raw official endpoint.",
+        checked = useProxy,
+        onCheckedChange = onUseProxyChange,
+        testTag = "official_use_proxy_switch",
+      )
+      if (useProxy) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          Column(modifier = Modifier.weight(1.7f)) {
+            Text("Proxy / Front Host", color = colors.textMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            NexoraField(
+              value = proxyHost,
+              onValueChange = onProxyHostChange,
+              placeholder = "[Default]",
+              testTag = "official_proxy_host_input",
+            )
+          }
+          Column(modifier = Modifier.weight(0.7f)) {
+            Text("Port", color = colors.textMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(4.dp))
+            NexoraField(
+              value = proxyPortText,
+              onValueChange = { onProxyPortChange(it.filter(Char::isDigit).take(5)) },
+              placeholder = "80",
+              keyboardType = KeyboardType.Number,
+              testTag = "official_proxy_port_input",
+            )
+          }
+        }
+      }
+    }
+  }
+
+  Spacer(Modifier.height(14.dp))
+
+  Text("Configuration Name", color = colors.textMuted, fontSize = 12.sp)
+  Spacer(Modifier.height(6.dp))
+  NexoraField(
+    value = configName,
+    onValueChange = onConfigNameChange,
+    placeholder = "My fast server",
+    testTag = "config_name_input",
+  )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1357,40 +1893,83 @@ private fun SlowDnsSectionCard(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PayloadInputBlock(
   payload: String,
   onPayloadChange: (String) -> Unit,
+  enhancedPayload: Boolean,
+  onEnhancedPayloadChange: (Boolean) -> Unit,
+  onOpenAllTemplates: () -> Unit,
+  fieldTestTag: String? = null,
+  enhancedSwitchTestTag: String? = null,
 ) {
   val colors = LocalNexoraColors.current
+  Text("Payload", color = colors.textMuted, fontSize = 12.sp)
   NexoraField(
     value = payload,
     onValueChange = onPayloadChange,
-    placeholder = "GET / HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
+    placeholder = "GET / HTTP/1.1[crlf]Host: [host][crlf][crlf]",
     singleLine = false,
+    minLines = 3,
+    testTag = fieldTestTag,
   )
-  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-    listOf(
-      "WS Upgrade" to "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
-      "CONNECT" to "CONNECT [host_port] HTTP/1.1[crlf]Host: [host_port][crlf][crlf]",
-    ).forEach { (label, tpl) ->
+
+  Text("Templates", color = colors.textMuted, fontSize = 12.sp)
+  FlowRow(
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    PayloadTemplates.quickChips.forEach { chip ->
+      val isSelected = payload == chip.template
       Surface(
         modifier = Modifier
           .clip(RoundedCornerShape(8.dp))
-          .clickable { onPayloadChange(tpl) },
-        color = colors.emeraldContainer,
+          .clickable { onPayloadChange(chip.template) }
+          .testTag("tpl_chip_${chip.id}"),
         shape = RoundedCornerShape(8.dp),
+        color = if (isSelected) colors.emerald else colors.emeraldContainer,
+        border = BorderStroke(
+          1.dp,
+          if (isSelected) colors.emerald else colors.emerald.copy(alpha = 0.55f),
+        ),
       ) {
         Text(
-          text = label,
-          color = colors.emerald,
-          fontSize = 11.sp,
-          fontWeight = FontWeight.Bold,
-          modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+          text = chip.name,
+          color = if (isSelected) Color(0xFF041209) else colors.emerald,
+          fontSize = 12.sp,
+          fontWeight = FontWeight.SemiBold,
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         )
       }
     }
+    Surface(
+      modifier = Modifier
+        .clip(RoundedCornerShape(8.dp))
+        .clickable(onClick = onOpenAllTemplates)
+        .testTag("all_templates_button"),
+      shape = RoundedCornerShape(8.dp),
+      color = colors.emerald,
+      border = BorderStroke(1.dp, colors.emerald),
+    ) {
+      Text(
+        text = "All templates (${PayloadTemplates.all.size})",
+        color = Color(0xFF041209),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+      )
+    }
   }
+
+  ToggleFeatureRow(
+    icon = Icons.Filled.Bolt,
+    title = "Enhanced Payload",
+    subtitle = "Split the payload across packets to dodge inline DPI.",
+    checked = enhancedPayload,
+    onCheckedChange = onEnhancedPayloadChange,
+    testTag = enhancedSwitchTestTag,
+  )
 }
 
 @Composable
@@ -1431,6 +2010,7 @@ private fun ToggleFeatureRow(
   subtitle: String,
   checked: Boolean,
   onCheckedChange: (Boolean) -> Unit,
+  testTag: String? = null,
 ) {
   val colors = LocalNexoraColors.current
   Row(
@@ -1455,27 +2035,40 @@ private fun ToggleFeatureRow(
       checked = checked,
       onCheckedChange = onCheckedChange,
       colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = colors.emerald),
+      modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
     )
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexoraField(
   value: String,
   onValueChange: (String) -> Unit,
   placeholder: String,
   singleLine: Boolean = true,
+  minLines: Int = 1,
   keyboardType: KeyboardType = KeyboardType.Text,
   visualTransformation: VisualTransformation = VisualTransformation.None,
   trailingContent: (@Composable () -> Unit)? = null,
   testTag: String? = null,
 ) {
   val colors = LocalNexoraColors.current
+  val bringIntoViewRequester = remember { BringIntoViewRequester() }
+  var isFocused by remember { mutableStateOf(false) }
+  val density = LocalDensity.current
+  val imeBottom = WindowInsets.ime.getBottom(density)
+  LaunchedEffect(isFocused, imeBottom) {
+    if (isFocused) {
+      bringIntoViewRequester.bringIntoView()
+    }
+  }
   OutlinedTextField(
     value = value,
     onValueChange = onValueChange,
     placeholder = { Text(placeholder, color = colors.textDim, fontSize = 13.sp) },
     singleLine = singleLine,
+    minLines = minLines,
     keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
     visualTransformation = visualTransformation,
     trailingIcon = trailingContent,
@@ -1493,6 +2086,8 @@ private fun NexoraField(
     ),
     modifier = Modifier
       .fillMaxWidth()
+      .bringIntoViewRequester(bringIntoViewRequester)
+      .onFocusChanged { isFocused = it.isFocused }
       .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
   )
 }

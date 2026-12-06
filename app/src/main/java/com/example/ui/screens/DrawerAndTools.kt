@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.provider.Settings as AndroidSettings
 import com.example.BuildConfig
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -23,19 +24,25 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -43,6 +50,8 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircleOutline
@@ -52,14 +61,19 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SignalCellularAlt
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.AlertDialog
@@ -100,21 +114,32 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ConnectionSession
+import com.example.data.ConnectionStatus
+import com.example.data.DeviceIdentity
+import com.example.data.TunnelCategory
 import com.example.data.TunnelConfig
 import com.example.data.TunnelSettings
+import com.example.ui.components.CountryFlagBadge
+import com.example.ui.components.formatBytesSpeed
 import com.example.ui.components.formatBytesTotal
 import com.example.ui.components.formatDuration
+import com.example.ui.theme.HindSiliguriFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
 import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.vpn.HandshakeDiagnosticResult
+import com.example.vpn.HotspotBridgeState
+import com.example.vpn.TunnelRuntimeState
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -646,6 +671,10 @@ fun SplitTunnelScreen(
 @Composable
 fun DiagnosticsScreen(
   activeConfig: TunnelConfig?,
+  runtimeState: TunnelRuntimeState,
+  settings: TunnelSettings,
+  configs: List<TunnelConfig>,
+  hotspotState: HotspotBridgeState,
   running: Boolean,
   result: HandshakeDiagnosticResult?,
   onRunDiagnostics: () -> Unit,
@@ -653,6 +682,9 @@ fun DiagnosticsScreen(
 ) {
   BackHandler(onBack = onBack)
   val colors = LocalNexoraColors.current
+  val isConnected = runtimeState.status == ConnectionStatus.CONNECTED
+  val isConnecting = runtimeState.status == ConnectionStatus.CONNECTING
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -660,51 +692,162 @@ fun DiagnosticsScreen(
       .statusBarsPadding()
       .navigationBarsPadding(),
   ) {
-    SubScreenHeader("Protocol Diagnostics", onBack)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(end = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      SubScreenHeader("Diagnostics", onBack, modifier = Modifier.weight(1f))
+      IconButton(
+        onClick = onRunDiagnostics,
+        enabled = !running,
+        modifier = Modifier.testTag("diagnostics_run_probe_button"),
+      ) {
+        if (running) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp), color = colors.emerald, strokeWidth = 2.dp)
+        } else {
+          Icon(Icons.Filled.Refresh, contentDescription = "Run probe", tint = colors.emerald)
+        }
+      }
+    }
+
     Column(
       modifier = Modifier
         .fillMaxSize()
         .verticalScroll(rememberScrollState())
-        .padding(16.dp),
+        .padding(horizontal = 16.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.cardBorder),
+        shape = RoundedCornerShape(14.dp),
+        color = if (isConnected) colors.emeraldContainer.copy(alpha = 0.72f) else colors.card,
+        border = BorderStroke(
+          1.dp,
+          if (isConnected) colors.emerald.copy(alpha = 0.55f) else colors.cardBorder,
+        ),
       ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Text("Target Profile", color = colors.textMuted, style = MaterialTheme.typography.labelMedium)
-          Text(activeConfig?.name ?: "None selected", color = colors.textPrimary, fontWeight = FontWeight.Bold)
+        Row(
+          modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Info,
+            contentDescription = null,
+            tint = if (isConnected) colors.emerald else colors.textMuted,
+            modifier = Modifier.size(18.dp),
+          )
           Text(
-            text = if (activeConfig != null) {
-              "Mode: ${activeConfig.primarySummaryLabel()} • Host: ${activeConfig.host}:${activeConfig.port}" +
-                if (activeConfig.tunnelOverDns) "\nSlowDNS NS: ${activeConfig.slowDnsNameserver}" else ""
+            text = if (isConnected) {
+              "Tunnel is up. Traffic counters below come from the native engine, and the state was confirmed via a real round-trip through the local SOCKS port."
             } else {
-              "Select a server first"
+              "Tunnel is currently ${if (isConnecting) "connecting" else "disconnected"}. Connect to view live engine counters, or tap Refresh to run a handshake probe."
             },
-            color = colors.textMuted,
-            fontFamily = JetBrainsMonoFontFamily,
+            color = colors.textPrimary,
             fontSize = 12.sp,
+            lineHeight = 17.sp,
           )
         }
       }
 
-      Button(
-        onClick = onRunDiagnostics,
-        enabled = !running,
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(50.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
-      ) {
-        if (running) {
-          CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color(0xFF041209), strokeWidth = 2.dp)
-        } else {
-          Text("Run SlowDNS / SNI / SSH Probe", fontWeight = FontWeight.Bold)
-        }
+      DiagnosticSectionCard("SESSION") {
+        DiagnosticKvRow(
+          label = "State",
+          value = when (runtimeState.status) {
+            ConnectionStatus.CONNECTED -> "Connected"
+            ConnectionStatus.CONNECTING -> "Connecting"
+            ConnectionStatus.ERROR -> "Error"
+            ConnectionStatus.DISCONNECTED -> "Disconnected"
+          },
+          valueColor = if (isConnected) colors.emerald else if (isConnecting) colors.amber else colors.textMuted,
+        )
+        DiagnosticKvRow("Tunnel", activeConfig?.name ?: "None selected")
+        DiagnosticKvRow("Uptime", formatDuration(runtimeState.elapsedSeconds), mono = true)
+        DiagnosticKvRow(
+          label = "ENDPOINT",
+          value = activeConfig?.let {
+            when {
+              it.isLocked -> "Protected"
+              it.useOfficialServer -> "Official Feed (${it.tweakType})"
+              it.category != TunnelCategory.MY_CONFIGS.name -> "Protected"
+              else -> {
+                val h = it.host.ifBlank { it.slowDnsNameserver }.ifBlank { "-" }
+                "$h:${it.port}"
+              }
+            }
+          } ?: "-",
+          mono = true,
+        )
+      }
+
+      DiagnosticSectionCard("TRAFFIC") {
+        DiagnosticKvRow("Download", formatBytesSpeed(runtimeState.downloadBps), valueColor = colors.emerald, mono = true)
+        DiagnosticKvRow("Upload", formatBytesSpeed(runtimeState.uploadBps), valueColor = colors.emerald, mono = true)
+        DiagnosticKvRow("Total down", formatBytesTotal(runtimeState.totalBytesIn), mono = true)
+        DiagnosticKvRow("Total up", formatBytesTotal(runtimeState.totalBytesOut), mono = true)
+      }
+
+      DiagnosticSectionCard("TRANSPORT") {
+        DiagnosticKvRow("Protocol", activeConfig?.protocolEngine ?: "-")
+        DiagnosticKvRow("Network", activeConfig?.network ?: "-")
+        DiagnosticKvRow("Security", activeConfig?.security?.uppercase(Locale.US) ?: "NONE")
+        DiagnosticKvRow(
+          label = "Inject",
+          value = when {
+            activeConfig == null -> "-"
+            activeConfig.tunnelOverDns -> "SLOWDNS"
+            activeConfig.useCustomPayload && activeConfig.enhancedPayload -> "PAYLOAD (SPLIT)"
+            activeConfig.useCustomPayload -> "PAYLOAD"
+            activeConfig.useProxy -> "PROXY"
+            activeConfig.useOfficialServer -> activeConfig.tweakType
+            else -> "DIRECT"
+          },
+        )
+        DiagnosticKvRow(
+          label = "SNI",
+          value = activeConfig?.let {
+            when {
+              it.isLocked && it.sni.isNotBlank() -> "Protected"
+              else -> it.sni.ifBlank { "-" }
+            }
+          } ?: "-",
+        )
+      }
+
+      DiagnosticSectionCard("LOCAL PORTS") {
+        DiagnosticKvRow(
+          label = "SOCKS5",
+          value = when {
+            hotspotState.running -> "0.0.0.0:${hotspotState.socksSharePort}"
+            runtimeState.socksPort > 0 -> "127.0.0.1:${runtimeState.socksPort}"
+            else -> "0.0.0.0:10808"
+          },
+          mono = true,
+        )
+        DiagnosticKvRow(
+          label = "DNS-over-TCP",
+          value = if (runtimeState.socksPort > 0) "127.0.0.1:7353" else "Idle",
+          mono = true,
+        )
+      }
+
+      DiagnosticSectionCard("ENGINE & SOURCE") {
+        DiagnosticKvRow("MTU", settings.mtu.toString(), mono = true)
+        DiagnosticKvRow("DNS", settings.dnsServers.replace(",", " /").trim(), mono = true)
+        DiagnosticKvRow(
+          label = "Split mode",
+          value = when (settings.splitTunnelMode) {
+            "Exclude" -> "exclude (${settings.splitTunnelPackages.size})"
+            "Only these" -> "include (${settings.splitTunnelPackages.size})"
+            else -> "off"
+          },
+        )
+        DiagnosticKvRow("Route rules", settings.routeRules.size.toString(), mono = true)
+        DiagnosticKvRow("Official", "${configs.count { it.category != TunnelCategory.MY_CONFIGS.name }} tunnels")
+        DiagnosticKvRow("Custom", "${configs.count { it.category == TunnelCategory.MY_CONFIGS.name }} tunnels")
       }
 
       result?.let { res ->
@@ -731,19 +874,87 @@ fun DiagnosticsScreen(
           }
         }
       }
+
+      Spacer(Modifier.height(10.dp))
     }
+  }
+}
+
+@Composable
+private fun DiagnosticSectionCard(
+  title: String,
+  content: @Composable () -> Unit,
+) {
+  val colors = LocalNexoraColors.current
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Text(
+      text = title,
+      color = colors.textDim,
+      style = MaterialTheme.typography.labelMedium,
+    )
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      shape = RoundedCornerShape(16.dp),
+      color = colors.card,
+      border = BorderStroke(1.dp, colors.cardBorder),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        content()
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticKvRow(
+  label: String,
+  value: String,
+  valueColor: Color? = null,
+  mono: Boolean = false,
+) {
+  val colors = LocalNexoraColors.current
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = label,
+      color = colors.textMuted,
+      fontSize = 12.5.sp,
+    )
+    Spacer(Modifier.width(12.dp))
+    Text(
+      text = value,
+      color = valueColor ?: colors.textPrimary,
+      fontFamily = if (mono) JetBrainsMonoFontFamily else MaterialTheme.typography.bodyLarge.fontFamily,
+      fontWeight = FontWeight.SemiBold,
+      fontSize = 12.5.sp,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 
 @Composable
 fun HistoryScreen(
   sessions: List<ConnectionSession>,
+  runtimeState: TunnelRuntimeState,
+  activeConfig: TunnelConfig?,
+  configs: List<TunnelConfig>,
   onClearHistory: () -> Unit,
   onBack: () -> Unit,
 ) {
   BackHandler(onBack = onBack)
   val colors = LocalNexoraColors.current
-  val formatter = remember { SimpleDateFormat("MMM dd, HH:mm", Locale.US) }
+  val formatter = remember { SimpleDateFormat("HH:mm • d/M", Locale.US) }
+  val isLiveConnected = runtimeState.status == ConnectionStatus.CONNECTED && activeConfig != null
+  val countryByName = remember(configs) {
+    configs.associate { it.name to it.countryCode.ifBlank { "BD" } }
+  }
 
   Column(
     modifier = Modifier
@@ -765,7 +976,7 @@ fun HistoryScreen(
       }
     }
 
-    if (sessions.isEmpty()) {
+    if (sessions.isEmpty() && !isLiveConnected) {
       Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text("No VPN sessions recorded yet", color = colors.textMuted)
       }
@@ -774,33 +985,34 @@ fun HistoryScreen(
         modifier = Modifier
           .fillMaxSize()
           .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        items(sessions, key = { it.id }) { session ->
-          Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.card,
-            border = BorderStroke(1.dp, colors.cardBorder),
-          ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(session.configName, color = colors.textPrimary, fontWeight = FontWeight.Bold)
-                Text(session.protocolLabel, color = colors.emerald, fontFamily = JetBrainsMonoFontFamily, fontSize = 12.sp)
-              }
-              Text(
-                text = "${formatter.format(Date(session.startedAtMillis))} • Duration ${formatDuration(session.durationSeconds)}",
-                color = colors.textMuted,
-                fontSize = 12.sp,
-              )
-              Text(
-                text = "↓ ${formatBytesTotal(session.bytesIn)}  ↑ ${formatBytesTotal(session.bytesOut)} • Avg Ping ${session.avgPingMs}ms",
-                color = colors.textPrimary,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 12.sp,
-              )
-            }
+        if (isLiveConnected && activeConfig != null) {
+          item(key = "live_session") {
+            HistorySessionCard(
+              configName = activeConfig.name,
+              countryCode = activeConfig.countryCode.ifBlank { "BD" },
+              timeLabel = formatter.format(Date(System.currentTimeMillis() - runtimeState.elapsedSeconds * 1000L)),
+              protocolLabel = activeConfig.primarySummaryLabel(),
+              durationSeconds = runtimeState.elapsedSeconds,
+              bytesIn = runtimeState.totalBytesIn,
+              bytesOut = runtimeState.totalBytesOut,
+              isLive = true,
+            )
           }
+        }
+        items(sessions, key = { it.id }) { session ->
+          HistorySessionCard(
+            configName = session.configName,
+            countryCode = countryByName[session.configName] ?: "BD",
+            timeLabel = formatter.format(Date(session.startedAtMillis)),
+            protocolLabel = session.protocolLabel,
+            durationSeconds = session.durationSeconds,
+            bytesIn = session.bytesIn,
+            bytesOut = session.bytesOut,
+            isLive = false,
+          )
         }
       }
     }
@@ -808,26 +1020,171 @@ fun HistoryScreen(
 }
 
 @Composable
+private fun HistorySessionCard(
+  configName: String,
+  countryCode: String,
+  timeLabel: String,
+  protocolLabel: String,
+  durationSeconds: Long,
+  bytesIn: Long,
+  bytesOut: Long,
+  isLive: Boolean,
+) {
+  val colors = LocalNexoraColors.current
+  Surface(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(16.dp),
+    color = colors.card,
+    border = BorderStroke(1.dp, if (isLive) colors.emerald.copy(alpha = 0.7f) else colors.cardBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          CountryFlagBadge(countryCode = countryCode, fontSize = 20.sp)
+          Column {
+            Text(
+              text = configName,
+              color = colors.textPrimary,
+              fontWeight = FontWeight.Bold,
+              fontSize = 14.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+              text = timeLabel,
+              color = colors.textMuted,
+              fontSize = 11.5.sp,
+            )
+          }
+        }
+
+        if (isLive) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = colors.emeraldContainer,
+            border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.6f)),
+          ) {
+            Text(
+              text = "LIVE",
+              color = colors.emerald,
+              fontFamily = JetBrainsMonoFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 10.sp,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(7.dp),
+          color = colors.cardElevated,
+          border = BorderStroke(1.dp, colors.cardBorder),
+        ) {
+          Text(
+            text = protocolLabel,
+            color = colors.emerald,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(Icons.Filled.Timer, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(13.dp))
+          Text(
+            text = formatDuration(durationSeconds),
+            color = colors.textPrimary,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 11.5.sp,
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          Icon(Icons.Filled.ArrowDownward, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(13.dp))
+          Text(
+            text = formatBytesTotal(bytesIn),
+            color = colors.textPrimary,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 11.5.sp,
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+          Icon(Icons.Filled.ArrowUpward, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(13.dp))
+          Text(
+            text = formatBytesTotal(bytesOut),
+            color = colors.textPrimary,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 11.5.sp,
+          )
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun MyAccessScreen(
   settings: TunnelSettings,
   isUnlocked: Boolean,
   onUnlock: (String) -> Boolean,
   onLock: () -> Unit,
   onUpdateSettings: ((TunnelSettings) -> TunnelSettings) -> Unit,
+  onResetPopupTimer: () -> Unit,
   onExportFeedJson: suspend () -> String,
   onReloadNow: () -> Unit,
+  onRequestVipAccess: () -> Unit,
   onShowToast: (String) -> Unit,
   onBack: () -> Unit,
 ) {
   BackHandler(onBack = onBack)
   val colors = LocalNexoraColors.current
+  val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
 
+  val deviceId = remember { DeviceIdentity.getHardwareId(context) }
+  val deviceKey = remember(deviceId) { DeviceIdentity.getDeviceKey(deviceId) }
+  val isVipApproved = remember(settings.approvedHardwareIds, deviceId) {
+    DeviceIdentity.isVipApproved(settings.approvedHardwareIds, deviceId)
+  }
+
+  var showAdminPinBox by remember(isUnlocked) { mutableStateOf(isUnlocked) }
   var pinInput by remember { mutableStateOf("") }
   var feedUrl by remember(settings.remoteFeedUrl) { mutableStateOf(settings.remoteFeedUrl) }
   var telegramUrl by remember(settings.telegramUrl) { mutableStateOf(settings.telegramUrl) }
   var announcementBody by remember(settings.announcementBody) { mutableStateOf(settings.announcementBody) }
+  var intervalHoursInput by remember(settings.announcementIntervalHours) {
+    mutableStateOf(settings.announcementIntervalHours.coerceAtLeast(1).toString())
+  }
+  var approvedIdsInput by remember(settings.approvedHardwareIds) {
+    mutableStateOf(settings.approvedHardwareIds.sorted().joinToString("\n"))
+  }
   var newPin by remember(settings.adminPin) { mutableStateOf(settings.adminPin) }
 
   Column(
@@ -835,9 +1192,9 @@ fun MyAccessScreen(
       .fillMaxSize()
       .background(colors.canvas)
       .statusBarsPadding()
-      .navigationBarsPadding(),
+      .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
   ) {
-    SubScreenHeader("My Access (Admin Studio)", onBack)
+    SubScreenHeader("My Access", onBack)
     Column(
       modifier = Modifier
         .fillMaxSize()
@@ -845,34 +1202,299 @@ fun MyAccessScreen(
         .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      // Public VIP ACCESS Section
+      Text(
+        text = "VIP ACCESS",
+        color = colors.textDim,
+        style = MaterialTheme.typography.labelMedium,
+      )
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(
+          1.dp,
+          if (isVipApproved) colors.emerald.copy(alpha = 0.55f) else colors.amber.copy(alpha = 0.55f),
+        ),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Icon(
+                imageVector = if (isVipApproved) Icons.Filled.Verified else Icons.Filled.Lock,
+                contentDescription = null,
+                tint = if (isVipApproved) colors.emerald else colors.amber,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = if (isVipApproved) "VIP Active • Verified Device" else "Standard Device • VIP Locked",
+                color = if (isVipApproved) colors.emerald else colors.amber,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5.sp,
+              )
+            }
+            IconButton(
+              onClick = onReloadNow,
+              modifier = Modifier.size(32.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Refresh access",
+                tint = colors.textMuted,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+          Text(
+            text = if (isVipApproved) {
+              "Your Hardware ID is approved for all VIP tunnels. Sync anytime to keep servers up to date."
+            } else {
+              "Send your Hardware ID to the Admin Telegram Bot to unlock VIP tunnels. No customer login is needed."
+            },
+            color = colors.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+          )
+          if (!isVipApproved) {
+            Button(
+              onClick = onRequestVipAccess,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .testTag("my_access_request_vip_button"),
+              shape = RoundedCornerShape(12.dp),
+              colors = ButtonDefaults.buttonColors(
+                containerColor = colors.emerald,
+                contentColor = Color(0xFF041209),
+              ),
+            ) {
+              Text("Request VIP Access via Telegram", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+            }
+          }
+        }
+      }
+
+      // Public DEVICE Section
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Filled.PhoneAndroid,
+          contentDescription = "Device",
+          tint = colors.emerald,
+          modifier = Modifier.size(16.dp),
+        )
+        Text(
+          text = "DEVICE",
+          color = colors.textDim,
+          style = MaterialTheme.typography.labelMedium,
+        )
+      }
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.cardElevated,
+            border = BorderStroke(1.dp, colors.cardBorder),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Device ID", color = colors.textMuted, fontSize = 11.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                  text = deviceId,
+                  color = colors.textPrimary,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 11.5.sp,
+                )
+              }
+              IconButton(
+                onClick = {
+                  clipboard.setText(AnnotatedString(deviceId))
+                  onShowToast("Copied Device ID")
+                },
+              ) {
+                Icon(Icons.Filled.ContentCopy, "Copy Device ID", tint = colors.emerald, modifier = Modifier.size(18.dp))
+              }
+            }
+          }
+
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            color = colors.cardElevated,
+            border = BorderStroke(1.dp, colors.cardBorder),
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Device Key", color = colors.textMuted, fontSize = 11.sp)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                  text = deviceKey,
+                  color = colors.textPrimary,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 13.sp,
+                )
+              }
+              IconButton(
+                onClick = {
+                  clipboard.setText(AnnotatedString(deviceKey))
+                  onShowToast("Copied Device Key")
+                },
+              ) {
+                Icon(Icons.Filled.ContentCopy, "Copy Device Key", tint = colors.emerald, modifier = Modifier.size(18.dp))
+              }
+            }
+          }
+
+          Text(
+            text = "Tap the copy icon to share your Device ID privately with the admin or reseller; no customer login is needed.",
+            color = colors.textMuted,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+          )
+        }
+      }
+
+      // Public LICENSE KEYS Section
+      Text(
+        text = "LICENSE KEYS",
+        color = colors.textDim,
+        style = MaterialTheme.typography.labelMedium,
+      )
+      Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder),
+      ) {
+        Text(
+          text = if (isVipApproved) {
+            "VIP Hardware Access approved for $deviceKey. Synced automatically from the remote feed."
+          } else {
+            "No VIP approval on this device yet. Tap Request VIP Access above or tap any VIP server to notify the admin."
+          },
+          color = colors.textMuted,
+          fontSize = 12.sp,
+          lineHeight = 17.sp,
+          modifier = Modifier.padding(14.dp),
+        )
+      }
+
+      // Separate ADMIN ACCESS Box at the bottom
+      Text(
+        text = "ADMIN ACCESS",
+        color = colors.textDim,
+        style = MaterialTheme.typography.labelMedium,
+      )
+
       if (!isUnlocked) {
         Surface(
-          modifier = Modifier.fillMaxWidth(),
-          shape = RoundedCornerShape(18.dp),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { showAdminPinBox = !showAdminPinBox }
+            .testTag("admin_access_entry_card"),
+          shape = RoundedCornerShape(16.dp),
           color = colors.card,
           border = BorderStroke(1.dp, colors.cardBorder),
         ) {
-          Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Enter Admin PIN", color = colors.textPrimary, fontFamily = SpaceGroteskFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text("Default PIN is 2026 (you can change it after unlocking).", color = colors.textMuted, fontSize = 12.sp)
-            OutlinedTextField(
-              value = pinInput,
-              onValueChange = { pinInput = it },
-              label = { Text("Admin PIN") },
-              singleLine = true,
-              modifier = Modifier
-                .fillMaxWidth()
-                .testTag("admin_pin_input"),
-            )
-            Button(
-              onClick = { onUnlock(pinInput) },
-              modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("unlock_admin_button"),
-              colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Text("Unlock Admin Controls", fontWeight = FontWeight.Bold)
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Surface(
+                  modifier = Modifier.size(34.dp),
+                  shape = CircleShape,
+                  color = colors.emeraldContainer,
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(17.dp))
+                  }
+                }
+                Column {
+                  Text(
+                    text = "Admin Key",
+                    color = colors.textPrimary,
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                  )
+                  Text(
+                    text = "Unlock Admin Studio with PIN",
+                    color = colors.textMuted,
+                    fontSize = 11.5.sp,
+                  )
+                }
+              }
+              Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = "Expand Admin Key",
+                tint = colors.emerald,
+              )
+            }
+
+            if (showAdminPinBox) {
+              OutlinedTextField(
+                value = pinInput,
+                onValueChange = { pinInput = it },
+                label = { Text("Enter Admin PIN") },
+                singleLine = true,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("admin_pin_input"),
+              )
+              Button(
+                onClick = { onUnlock(pinInput) },
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .height(46.dp)
+                  .testTag("unlock_admin_button"),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
+              ) {
+                Text("Unlock Admin Controls", fontWeight = FontWeight.Bold)
+              }
             }
           }
         }
@@ -909,8 +1531,116 @@ fun MyAccessScreen(
               value = announcementBody,
               onValueChange = { announcementBody = it },
               label = { Text("Announcement Message") },
+              textStyle = TextStyle(fontFamily = HindSiliguriFontFamily, fontSize = 14.sp),
               modifier = Modifier.fillMaxWidth(),
             )
+
+            // Telegram Popup Repeat Interval Controls
+            val parsedHours = intervalHoursInput.toIntOrNull()?.coerceAtLeast(1) ?: settings.announcementIntervalHours
+            val intervalMs = parsedHours.toLong() * 3_600_000L
+            val nowMs = System.currentTimeMillis()
+            val remainingMs = if (settings.lastAnnouncementShownAtMs <= 0L) {
+              0L
+            } else {
+              (settings.lastAnnouncementShownAtMs + intervalMs - nowMs).coerceAtLeast(0L)
+            }
+            val remHours = (remainingMs / 3_600_000L).toInt()
+            val remMins = ((remainingMs % 3_600_000L) / 60_000L).toInt()
+            val timerStatusText = when {
+              settings.hideAnnouncement -> "Popup disabled by user • Turn switch on to re-enable"
+              settings.lastAnnouncementShownAtMs <= 0L -> "Shows on first install • Then every ${parsedHours}h"
+              remainingMs <= 0L -> "Interval reached • Will show on next open (every ${parsedHours}h)"
+              else -> "Every ${parsedHours}h • Next popup in ${remHours}h ${remMins}m"
+            }
+
+            Surface(
+              modifier = Modifier.fillMaxWidth(),
+              shape = RoundedCornerShape(14.dp),
+              color = colors.cardElevated,
+              border = BorderStroke(1.dp, colors.cardBorder),
+            ) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "Telegram Popup Counter",
+                      color = colors.textPrimary,
+                      fontWeight = FontWeight.SemiBold,
+                      fontSize = 13.sp,
+                    )
+                    Text(
+                      text = timerStatusText,
+                      color = colors.emerald,
+                      fontFamily = JetBrainsMonoFontFamily,
+                      fontSize = 11.sp,
+                    )
+                  }
+                  Switch(
+                    checked = !settings.hideAnnouncement,
+                    onCheckedChange = { enabled ->
+                      onUpdateSettings { it.copy(hideAnnouncement = !enabled) }
+                    },
+                    colors = SwitchDefaults.colors(checkedThumbColor = Color(0xFF041209), checkedTrackColor = colors.emerald),
+                  )
+                }
+
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  listOf(12, 24, 36, 48, 72).forEach { hours ->
+                    val selected = intervalHoursInput == hours.toString()
+                    Surface(
+                      onClick = { intervalHoursInput = hours.toString() },
+                      shape = RoundedCornerShape(10.dp),
+                      color = if (selected) colors.emerald else colors.card,
+                      border = BorderStroke(1.dp, if (selected) colors.emerald else colors.cardBorder),
+                      modifier = Modifier.testTag("popup_interval_${hours}h"),
+                    ) {
+                      Text(
+                        text = "${hours}h",
+                        color = if (selected) Color(0xFF041209) else colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                      )
+                    }
+                  }
+                }
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedTextField(
+                    value = intervalHoursInput,
+                    onValueChange = { raw ->
+                      val digits = raw.filter { it.isDigit() }.take(4)
+                      intervalHoursInput = digits
+                    },
+                    label = { Text("Repeat Interval (Hours)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                      .weight(1f)
+                      .testTag("popup_interval_hours_input"),
+                  )
+                  OutlinedButton(
+                    onClick = onResetPopupTimer,
+                    border = BorderStroke(1.dp, colors.emerald),
+                    modifier = Modifier.testTag("reset_popup_timer_button"),
+                  ) {
+                    Text("Reset Timer", color = colors.emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                  }
+                }
+              }
+            }
+
             OutlinedTextField(
               value = newPin,
               onValueChange = { newPin = it.trim() },
@@ -918,6 +1648,40 @@ fun MyAccessScreen(
               singleLine = true,
               modifier = Modifier.fillMaxWidth(),
             )
+
+            OutlinedTextField(
+              value = approvedIdsInput,
+              onValueChange = { approvedIdsInput = it },
+              label = { Text("Approved VIP Hardware IDs (one per line)") },
+              placeholder = { Text("NEXORA-A1B2C3D\n32-char hardware ID...") },
+              textStyle = TextStyle(fontFamily = JetBrainsMonoFontFamily, fontSize = 12.sp),
+              minLines = 2,
+              maxLines = 4,
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_approved_hardware_ids_input"),
+            )
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              OutlinedButton(
+                onClick = {
+                  val currentSet = approvedIdsInput
+                    .split(',', '\n', ' ')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toMutableSet()
+                  currentSet += deviceKey
+                  approvedIdsInput = currentSet.sorted().joinToString("\n")
+                  onShowToast("Added $deviceKey — tap Save Admin Settings")
+                },
+                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.6f)),
+              ) {
+                Text("Add My Device ($deviceKey)", color = colors.emerald, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+              }
+            }
 
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -934,15 +1698,24 @@ fun MyAccessScreen(
 
             Button(
               onClick = {
+                val validHours = intervalHoursInput.toIntOrNull()?.coerceAtLeast(1) ?: settings.announcementIntervalHours
+                intervalHoursInput = validHours.toString()
+                val parsedApprovedIds = approvedIdsInput
+                  .split(',', '\n', ' ')
+                  .map { it.trim() }
+                  .filter { it.isNotEmpty() }
+                  .toSet()
                 onUpdateSettings {
                   it.copy(
                     remoteFeedUrl = feedUrl.trim(),
                     telegramUrl = telegramUrl.trim().ifBlank { "https://t.me/NexoraZone45" },
                     announcementBody = announcementBody,
+                    announcementIntervalHours = validHours,
                     adminPin = newPin.ifBlank { it.adminPin },
+                    approvedHardwareIds = parsedApprovedIds,
                   )
                 }
-                onShowToast("Admin configuration saved")
+                onShowToast("Admin configuration saved (${parsedApprovedIds.size} VIP IDs, ${validHours}h popup)")
               },
               modifier = Modifier
                 .fillMaxWidth()

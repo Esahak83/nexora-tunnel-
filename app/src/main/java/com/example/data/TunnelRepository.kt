@@ -1,7 +1,10 @@
 package com.example.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
+import android.telephony.TelephonyManager
 import com.example.BuildConfig
 import com.example.vpn.ProtocolProbeEngine
 import com.example.vpn.TunnelEngineState
@@ -19,11 +22,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import okhttp3.CacheControl
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 class TunnelRepository(
@@ -65,6 +73,7 @@ class TunnelRepository(
 
       val remaining = configDao.getAllConfigsOnce()
       val hasTunnelTabServer = remaining.any { it.category == TunnelCategory.TUNNELS.name }
+      val hasVipTabServer = remaining.any { it.category == TunnelCategory.VIP.name }
       if (!hasTunnelTabServer) {
         val starter = createWorkingStarterConfig()
         configDao.upsertConfig(starter)
@@ -76,11 +85,16 @@ class TunnelRepository(
           }
         }
       }
+      if (!hasVipTabServer) {
+        configDao.upsertConfig(createWorkingVipStarterConfig())
+      }
       return
     }
 
     val starter = createWorkingStarterConfig()
+    val vipStarter = createWorkingVipStarterConfig()
     configDao.upsertConfig(starter)
+    configDao.upsertConfig(vipStarter)
     settingsStore.update { current ->
       if (current.selectedConfigId.isBlank()) current.copy(selectedConfigId = starter.id)
       else current
@@ -111,6 +125,33 @@ class TunnelRepository(
       expiresAtMillis = 1796669574913L,
       isDefault = false,
       createdAtMillis = System.currentTimeMillis(),
+    )
+  }
+
+  private fun createWorkingVipStarterConfig(): TunnelConfig {
+    return TunnelConfig(
+      id = "vip-bd-slowdns-1",
+      name = "Slow Dns Premium Server",
+      description = "VIP • SlowDNS (DNSTT)",
+      countryCode = "BD",
+      countryGroup = "BANGLADESH VIP",
+      category = TunnelCategory.VIP.name,
+      protocolEngine = ProtocolEngine.SSH.name,
+      subProtocol = "SLOWDNS",
+      host = "ns-th2.vpnjantit.com",
+      port = 22,
+      sshUsername = "esahak7857-vpnjantit.com",
+      sshPassword = "228960",
+      network = "UDP",
+      security = "None",
+      customPayload = "",
+      tunnelOverDns = true,
+      slowDnsNameserver = "ns-th2.vpnjantit.com",
+      slowDnsPublicKey = "fe4ee13e2017d44827cf840de6269c37f918b8df8488262902d4b73e31460955",
+      dnsResolver = "8.8.8.8:53",
+      expiresAtMillis = 1796669574913L,
+      isDefault = false,
+      createdAtMillis = System.currentTimeMillis() - 5L,
     )
   }
 
@@ -199,20 +240,39 @@ class TunnelRepository(
           )
         }
 
+        val hardwareId = DeviceIdentity.getHardwareId(context)
+        val effectiveApprovedIds = parsed.approvedHardwareIds ?: settingsStore.settingsFlow.first().approvedHardwareIds
+        val deviceVipApproved = DeviceIdentity.isVipApproved(effectiveApprovedIds, hardwareId)
+
         var plan = RemoteUpdatePlan(configsChanged = false, latestConfigId = null, latestConfigName = null)
         if (stampedConfigs.isNotEmpty()) {
+          val selectableConfigs = if (deviceVipApproved) {
+            stampedConfigs
+          } else {
+            stampedConfigs.filter { it.category != TunnelCategory.VIP.name }.ifEmpty { stampedConfigs }
+          }
           plan = ConfigSerializer.evaluateRemoteFeedUpdate(prevRemote, stampedConfigs, nowMillis = baseNow)
           configDao.deleteNonCustomConfigs(TunnelCategory.MY_CONFIGS.name)
           configDao.upsertAll(stampedConfigs)
+          if (stampedConfigs.none { it.category == TunnelCategory.VIP.name }) {
+            configDao.upsertConfig(createWorkingVipStarterConfig())
+          }
           val allAfter = configDao.getAllConfigsOnce()
           val remainingById = allAfter.associateBy { it.id }
-          val fallbackId = plan.latestConfigId ?: stampedConfigs.first().id
+          val prevSelectedCategory = prevAll.firstOrNull { it.id == settingsStore.settingsFlow.first().selectedConfigId }?.category
+          val sameCatFallbackId = selectableConfigs
+            .firstOrNull { it.category == prevSelectedCategory && !it.isExpired(baseNow) }?.id
+          val fallbackId = sameCatFallbackId
+            ?: selectableConfigs.firstOrNull { it.id == plan.latestConfigId && !it.isExpired(baseNow) }?.id
+            ?: selectableConfigs.firstOrNull { !it.isExpired(baseNow) }?.id
+            ?: selectableConfigs.first().id
           settingsStore.update { cur ->
             val currentCfg = remainingById[cur.selectedConfigId]
-            val shouldSwitchToLatest = plan.configsChanged ||
-              cur.selectedConfigId.isBlank() ||
+            val lockedVipSelected = !deviceVipApproved && currentCfg?.category == TunnelCategory.VIP.name
+            val shouldSwitchToLatest = cur.selectedConfigId.isBlank() ||
               currentCfg == null ||
-              currentCfg.isExpired(baseNow)
+              currentCfg.isExpired(baseNow) ||
+              lockedVipSelected
             if (shouldSwitchToLatest) {
               cur.copy(selectedConfigId = fallbackId)
             } else {
@@ -220,12 +280,20 @@ class TunnelRepository(
             }
           }
         }
-        if (parsed.announcementBody != null || parsed.telegramUrl != null || parsed.announcementTitle != null) {
+        if (
+          parsed.announcementBody != null ||
+          parsed.telegramUrl != null ||
+          parsed.announcementTitle != null ||
+          parsed.announcementIntervalHours != null ||
+          parsed.approvedHardwareIds != null
+        ) {
           settingsStore.update { cur ->
             cur.copy(
               announcementTitle = parsed.announcementTitle ?: cur.announcementTitle,
               announcementBody = parsed.announcementBody ?: cur.announcementBody,
               telegramUrl = parsed.telegramUrl ?: cur.telegramUrl,
+              announcementIntervalHours = parsed.announcementIntervalHours ?: cur.announcementIntervalHours,
+              approvedHardwareIds = parsed.approvedHardwareIds ?: cur.approvedHardwareIds,
             )
           }
         }
@@ -240,6 +308,153 @@ class TunnelRepository(
       }
     } catch (e: Exception) {
       Result.failure(e)
+    }
+  }
+
+  suspend fun sendTelegramVipRequest(
+    hardwareId: String,
+    deviceKey: String,
+    serverName: String,
+    requesterNote: String,
+  ): Result<Unit> = withContext(Dispatchers.IO) {
+    val botToken = BuildConfig.TELEGRAM_BOT_TOKEN.trim()
+      .takeIf { it.isNotBlank() && it != "MY_TELEGRAM_BOT_TOKEN" }
+      ?: return@withContext Result.failure(
+        IllegalStateException("Telegram Bot Token is not configured in app Secrets")
+      )
+    val chatId = BuildConfig.TELEGRAM_CHAT_ID.trim()
+      .takeIf { it.isNotBlank() && it != "MY_TELEGRAM_CHAT_ID" }
+      ?: return@withContext Result.failure(
+        IllegalStateException("Telegram Chat ID is not configured in app Secrets")
+      )
+
+    if (!ProtocolProbeEngine.hasActiveInternetConnection(context)) {
+      return@withContext Result.failure(
+        IllegalStateException("No internet connection. Connect Mobile Data, Wi-Fi, or a Tunnel first.")
+      )
+    }
+
+    val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+    val activeSocksPort = TunnelEngineState.state.value.socksPort
+
+    val brand = Build.BRAND.orEmpty().trim().replaceFirstChar { it.uppercase() }.ifBlank { "Unknown" }
+    val manufacturer = Build.MANUFACTURER.orEmpty().trim().replaceFirstChar { it.uppercase() }.ifBlank { brand }
+    val model = Build.MODEL.orEmpty().trim().ifBlank { "Android Device" }
+    val deviceCode = Build.DEVICE.orEmpty().trim()
+    val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty().ifBlank { "arm" }
+    val androidVer = "${Build.VERSION.RELEASE ?: "?"} (API ${Build.VERSION.SDK_INT})"
+
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+    val transports = buildList {
+      if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("VPN")
+      if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("Wi-Fi")
+      if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("Mobile Data")
+      if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("Ethernet")
+    }
+    val connectionType = if (transports.isEmpty()) "Online" else transports.joinToString(" + ")
+
+    val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    val netOp = runCatching { tm?.networkOperatorName.orEmpty().trim() }.getOrDefault("")
+    val simOp = runCatching { tm?.simOperatorName.orEmpty().trim() }.getOrDefault("")
+    val countryIso = runCatching { tm?.networkCountryIso.orEmpty().trim().uppercase(Locale.US) }.getOrDefault("")
+    val carrierDisplay = buildString {
+      val primary = netOp.ifBlank { simOp }.ifBlank { "Not detected" }
+      append(primary)
+      if (simOp.isNotBlank() && netOp.isNotBlank() && !simOp.equals(netOp, ignoreCase = true)) {
+        append(" / SIM: $simOp")
+      }
+      if (countryIso.isNotBlank()) {
+        append(" ($countryIso)")
+      }
+    }
+
+    val localIpLine = collectLocalIps().replace("\n", ", ")
+    var publicIp = "--"
+    var isp = "--"
+    var location = "--"
+    runCatching {
+      val ipClient = buildTunnelAwareClient(
+        socksPort = activeSocksPort,
+        connectSec = 3L,
+        readSec = 3L,
+      )
+      val ipReq = Request.Builder().url("https://ipwho.is/").get().build()
+      ipClient.newCall(ipReq).execute().use { resp ->
+        if (resp.isSuccessful) {
+          val json = JSONObject(resp.body?.string().orEmpty())
+          if (json.optBoolean("success", true)) {
+            publicIp = json.optString("ip", "--").ifBlank { "--" }
+            val city = json.optString("city", "")
+            val country = json.optString("country", "")
+            location = listOf(city, country).filter { it.isNotBlank() }.joinToString(", ").ifBlank { "--" }
+            isp = json.optJSONObject("connection")?.optString("isp", "--")?.ifBlank { "--" } ?: "--"
+          }
+        }
+      }
+    }
+
+    val noteLine = requesterNote.trim().takeIf { it.isNotEmpty() }?.let { "\n👤 User / Note: $it" } ?: ""
+    val messageText = buildString {
+      append("🔐 NEXORA VIP ACCESS REQUEST\n\n")
+      append("📱 Device Details:\n")
+      append("• Brand: $brand\n")
+      append("• Manufacturer: $manufacturer\n")
+      append("• Model: $model${if (deviceCode.isNotBlank()) " ($deviceCode)" else ""}\n")
+      append("• Architecture: $abi\n")
+      append("• Android: $androidVer\n")
+      append("• App: NEXORA TUNNEL v${BuildConfig.VERSION_NAME}\n\n")
+      append("📡 Network Details:\n")
+      append("• Connected via: $connectionType\n")
+      append("• Network / SIM: $carrierDisplay\n")
+      append("• Public IP: $publicIp\n")
+      append("• ISP: $isp\n")
+      append("• Location: $location\n")
+      append("• Local IP: $localIpLine\n\n")
+      append("🆔 Hardware ID:\n$hardwareId\n")
+      append("🔑 Device Key: $deviceKey\n")
+      append("🌐 Server: ${serverName.ifBlank { "VIP Tunnel" }}")
+      append(noteLine)
+      append("\n🕒 Time: $timestamp\n\n")
+      append("✅ Approve করতে আপনার GitHub configs.json এর \"approvedHardwareIds\" তালিকায় এই Hardware ID বা Device Key যোগ করুন।")
+    }
+
+    return@withContext try {
+      val payload = JSONObject().apply {
+        put("chat_id", chatId)
+        put("text", messageText)
+      }
+      val client = buildTunnelAwareClient(
+        socksPort = activeSocksPort,
+        connectSec = 10L,
+        readSec = 12L,
+      )
+      val req = Request.Builder()
+        .url("https://api.telegram.org/bot$botToken/sendMessage")
+        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .build()
+
+      client.newCall(req).execute().use { resp ->
+        val bodyStr = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) {
+          val desc = runCatching { JSONObject(bodyStr).optString("description") }.getOrNull().orEmpty()
+          return@withContext Result.failure(
+            IllegalStateException(desc.ifBlank { "Telegram API rejected request (HTTP ${resp.code})" })
+          )
+        }
+        val ok = runCatching { JSONObject(bodyStr).optBoolean("ok", true) }.getOrDefault(true)
+        if (!ok) {
+          val desc = runCatching { JSONObject(bodyStr).optString("description") }.getOrNull().orEmpty()
+          return@withContext Result.failure(
+            IllegalStateException(desc.ifBlank { "Telegram Bot could not deliver message" })
+          )
+        }
+        TunnelEngineState.appendLog("[VIP] Access request sent for $deviceKey", isHighlight = true)
+        Result.success(Unit)
+      }
+    } catch (e: Exception) {
+      val safeMsg = e.localizedMessage?.takeUnless { it.contains(botToken) } ?: "Failed to reach Telegram Bot"
+      Result.failure(IllegalStateException(safeMsg))
     }
   }
 
@@ -258,10 +473,11 @@ class TunnelRepository(
   suspend fun pingAllConfigs(): List<TunnelConfig> = withContext(Dispatchers.IO) {
     val configs = configDao.getAllConfigsOnce()
     configs.map { config ->
-      val ping = if (config.tunnelOverDns) {
-        ProtocolProbeEngine.probeSlowDnsUdp(config.dnsResolver, config.slowDnsNameserver).second
+      val resolved = config.resolveOfficialServer(configs)
+      val ping = if (resolved.tunnelOverDns) {
+        ProtocolProbeEngine.probeSlowDnsUdp(resolved.dnsResolver, resolved.slowDnsNameserver).second
       } else {
-        ProtocolProbeEngine.measureTcpLatency(config.host, config.port)
+        ProtocolProbeEngine.measureTcpLatency(resolved.host, resolved.port)
       }
       configDao.updatePing(config.id, ping)
       config.copy(lastPingMs = ping)

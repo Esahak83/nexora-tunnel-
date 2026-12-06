@@ -10,6 +10,8 @@ data class RemoteFeedPayload(
   val announcementTitle: String?,
   val announcementBody: String?,
   val telegramUrl: String?,
+  val announcementIntervalHours: Int? = null,
+  val approvedHardwareIds: Set<String>? = null,
   val configs: List<TunnelConfig>,
 )
 
@@ -51,8 +53,12 @@ object ConfigSerializer {
       put("sni", config.sni)
       put("flow", config.flow)
       put("useOfficialServer", config.useOfficialServer)
+      put("officialServerId", config.officialServerId)
+      put("tweakType", config.tweakType)
+      put("useSni", config.useSni)
       put("useCustomPayload", config.useCustomPayload)
       put("customPayload", config.customPayload)
+      put("enhancedPayload", config.enhancedPayload)
       put("useProxy", config.useProxy)
       put("proxyHost", config.proxyHost)
       put("proxyPort", config.proxyPort)
@@ -87,11 +93,16 @@ object ConfigSerializer {
       sni = obj.optString("sni", ""),
       flow = obj.optString("flow", ""),
       useOfficialServer = obj.optBoolean("useOfficialServer", false),
+      officialServerId = obj.optString("officialServerId", ""),
+      tweakType = obj.optString("tweakType", OfficialTweakType.CLOUDFRONT.label)
+        .ifBlank { OfficialTweakType.CLOUDFRONT.label },
+      useSni = obj.optBoolean("useSni", false),
       useCustomPayload = obj.optBoolean("useCustomPayload", false),
       customPayload = obj.optString(
         "customPayload",
         "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
       ),
+      enhancedPayload = obj.optBoolean("enhancedPayload", false),
       useProxy = obj.optBoolean("useProxy", false),
       proxyHost = obj.optString("proxyHost", ""),
       proxyPort = obj.optInt("proxyPort", 8080),
@@ -103,6 +114,7 @@ object ConfigSerializer {
         "expiresAtMillis",
         System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000,
       ),
+      isLocked = obj.optBoolean("isLocked", false),
     )
   }
 
@@ -112,7 +124,15 @@ object ConfigSerializer {
     root.put("version", 1)
     root.put("announcementTitle", settings.announcementTitle)
     root.put("announcementBody", settings.announcementBody)
+    root.put("announcementIntervalHours", settings.announcementIntervalHours.coerceAtLeast(1))
     root.put("telegramUrl", settings.telegramUrl)
+    val approvedArr = JSONArray()
+    settings.approvedHardwareIds
+      .map { it.trim() }
+      .filter { it.isNotEmpty() }
+      .sorted()
+      .forEach { approvedArr.put(it) }
+    root.put("approvedHardwareIds", approvedArr)
     val array = JSONArray()
     configs.forEach { array.put(configToJson(it)) }
     root.put("configs", array)
@@ -155,19 +175,51 @@ object ConfigSerializer {
       val list = (0 until arr.length()).mapNotNull { idx ->
         arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name), idx, seenIds) }
       }
-      return RemoteFeedPayload(null, null, null, list)
+      return RemoteFeedPayload(null, null, null, null, null, list)
     }
     val obj = JSONObject(trimmed)
     val arr = obj.optJSONArray("configs") ?: JSONArray()
     val list = (0 until arr.length()).mapNotNull { idx ->
       arr.optJSONObject(idx)?.let { normalizeRemoteCategory(jsonToConfig(it, TunnelCategory.TUNNELS.name), idx, seenIds) }
     }
+    val intervalHours = obj.optInt("announcementIntervalHours", 0).takeIf { it > 0 }
+    val approvedIds: Set<String>? = when {
+      obj.has("approvedHardwareIds") -> parseApprovedIdsArray(obj.optJSONArray("approvedHardwareIds"))
+      obj.has("approvedDevices") -> parseApprovedIdsArray(obj.optJSONArray("approvedDevices"))
+      else -> null
+    }
     return RemoteFeedPayload(
       announcementTitle = obj.optString("announcementTitle").ifBlank { null },
       announcementBody = obj.optString("announcementBody").ifBlank { null },
       telegramUrl = obj.optString("telegramUrl").ifBlank { null },
+      announcementIntervalHours = intervalHours,
+      approvedHardwareIds = approvedIds,
       configs = list,
     )
+  }
+
+  private fun parseApprovedIdsArray(arr: JSONArray?): Set<String> {
+    if (arr == null) return emptySet()
+    val now = System.currentTimeMillis()
+    val out = linkedSetOf<String>()
+    for (i in 0 until arr.length()) {
+      val item = arr.opt(i) ?: continue
+      when (item) {
+        is String -> {
+          val id = item.trim()
+          if (id.isNotEmpty()) out += id
+        }
+        is JSONObject -> {
+          val expiresAt = item.optLong("expiresAtMillis", 0L)
+          if (expiresAt > 0L && expiresAt < now) continue
+          val hw = item.optString("hardwareId").ifBlank { item.optString("id") }.trim()
+          val key = item.optString("deviceKey").trim()
+          if (hw.isNotEmpty()) out += hw
+          if (key.isNotEmpty()) out += key
+        }
+      }
+    }
+    return out
   }
 
   fun syncSignature(config: TunnelConfig): String {
@@ -193,8 +245,12 @@ object ConfigSerializer {
       config.sni,
       config.flow,
       config.useOfficialServer.toString(),
+      config.officialServerId,
+      config.tweakType,
+      config.useSni.toString(),
       config.useCustomPayload.toString(),
       config.customPayload,
+      config.enhancedPayload.toString(),
       config.useProxy.toString(),
       config.proxyHost,
       config.proxyPort.toString(),

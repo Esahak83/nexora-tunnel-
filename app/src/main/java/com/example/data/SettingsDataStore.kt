@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -48,10 +49,13 @@ class SettingsDataStore(private val context: Context) {
     val TELEGRAM_URL = stringPreferencesKey("telegram_url")
     val ANNOUNCEMENT_TITLE = stringPreferencesKey("announcement_title")
     val ANNOUNCEMENT_BODY = stringPreferencesKey("announcement_body")
+    val ANNOUNCEMENT_INTERVAL_HOURS = intPreferencesKey("announcement_interval_hours")
+    val LAST_ANNOUNCEMENT_SHOWN_AT_MS = longPreferencesKey("last_announcement_shown_at_ms")
     val HIDE_ANNOUNCEMENT = booleanPreferencesKey("hide_announcement")
     val ADMIN_PIN = stringPreferencesKey("admin_pin")
     val SELECTED_CONFIG_ID = stringPreferencesKey("selected_config_id")
     val AUTO_HIDE_EXPIRED = booleanPreferencesKey("auto_hide_expired")
+    val APPROVED_HARDWARE_IDS = stringSetPreferencesKey("approved_hardware_ids")
   }
 
   private fun parseRouteRules(raw: String?): List<RouteRule> {
@@ -127,10 +131,13 @@ class SettingsDataStore(private val context: Context) {
       announcementTitle = prefs[Keys.ANNOUNCEMENT_TITLE] ?: "Announcement",
       announcementBody = prefs[Keys.ANNOUNCEMENT_BODY]
         ?: "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
+      announcementIntervalHours = (prefs[Keys.ANNOUNCEMENT_INTERVAL_HOURS] ?: 24).coerceAtLeast(1),
+      lastAnnouncementShownAtMs = (prefs[Keys.LAST_ANNOUNCEMENT_SHOWN_AT_MS] ?: 0L).coerceAtLeast(0L),
       hideAnnouncement = prefs[Keys.HIDE_ANNOUNCEMENT] ?: false,
       adminPin = prefs[Keys.ADMIN_PIN] ?: "2026",
       selectedConfigId = prefs[Keys.SELECTED_CONFIG_ID] ?: "",
       autoHideExpired = prefs[Keys.AUTO_HIDE_EXPIRED] ?: false,
+      approvedHardwareIds = prefs[Keys.APPROVED_HARDWARE_IDS] ?: emptySet(),
     )
   }
 
@@ -175,10 +182,13 @@ class SettingsDataStore(private val context: Context) {
       prefs[Keys.TELEGRAM_URL] = next.telegramUrl
       prefs[Keys.ANNOUNCEMENT_TITLE] = next.announcementTitle
       prefs[Keys.ANNOUNCEMENT_BODY] = next.announcementBody
+      prefs[Keys.ANNOUNCEMENT_INTERVAL_HOURS] = next.announcementIntervalHours.coerceAtLeast(1)
+      prefs[Keys.LAST_ANNOUNCEMENT_SHOWN_AT_MS] = next.lastAnnouncementShownAtMs.coerceAtLeast(0L)
       prefs[Keys.HIDE_ANNOUNCEMENT] = next.hideAnnouncement
       prefs[Keys.ADMIN_PIN] = next.adminPin
       prefs[Keys.SELECTED_CONFIG_ID] = next.selectedConfigId
       prefs[Keys.AUTO_HIDE_EXPIRED] = next.autoHideExpired
+      prefs[Keys.APPROVED_HARDWARE_IDS] = next.approvedHardwareIds
     }
   }
 }

@@ -22,38 +22,30 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AddCircleOutline
-import androidx.compose.material.icons.filled.Autorenew
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +65,7 @@ import com.example.data.TunnelConfig
 import com.example.data.TunnelSettings
 import com.example.ui.components.CountryFlagBadge
 import com.example.ui.components.ProtocolChip
+import com.example.ui.theme.HindSiliguriFontFamily
 import com.example.ui.theme.InterFontFamily
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalNexoraColors
@@ -86,27 +79,39 @@ fun ConfigsScreen(
   searchQuery: String,
   selectedCategory: TunnelCategory,
   sortByLatency: Boolean,
+  isVipApproved: Boolean,
   onSearchQueryChange: (String) -> Unit,
   onSelectCategory: (TunnelCategory) -> Unit,
   onAddConfigClick: () -> Unit,
   onReloadClick: () -> Unit,
   onToggleSort: () -> Unit,
   onSelectConfig: (TunnelConfig) -> Unit,
-  onEditConfig: (TunnelConfig) -> Unit,
-  onRenewConfig: (String, Int, String, String, String) -> Unit,
-  onShareConfig: (TunnelConfig) -> Unit,
-  onDeleteConfig: (TunnelConfig) -> Unit,
+  onOpenConfigActions: (TunnelConfig) -> Unit,
   onImportFromFileClick: () -> Unit,
   onExportConfigsClick: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val colors = LocalNexoraColors.current
   var showFileSheet by remember { mutableStateOf(false) }
-  var renewTarget by remember { mutableStateOf<TunnelConfig?>(null) }
 
-  val filtered = remember(configs, searchQuery, selectedCategory, sortByLatency, settings.autoHideExpired) {
+  val hasMyConfigs = remember(configs) {
+    configs.any { it.category == TunnelCategory.MY_CONFIGS.name }
+  }
+  val effectiveCategory = if (selectedCategory == TunnelCategory.MY_CONFIGS && !hasMyConfigs) {
+    TunnelCategory.TUNNELS
+  } else {
+    selectedCategory
+  }
+
+  LaunchedEffect(hasMyConfigs, selectedCategory) {
+    if (!hasMyConfigs && selectedCategory == TunnelCategory.MY_CONFIGS) {
+      onSelectCategory(TunnelCategory.TUNNELS)
+    }
+  }
+
+  val filtered = remember(configs, searchQuery, effectiveCategory, sortByLatency, settings.autoHideExpired) {
     configs
-      .filter { it.category == selectedCategory.name }
+      .filter { it.category == effectiveCategory.name }
       .filter { !settings.autoHideExpired || !it.isExpired() }
       .filter {
         searchQuery.isBlank() ||
@@ -125,8 +130,8 @@ fun ConfigsScreen(
       }
   }
 
-  val grouped = remember(filtered, selectedCategory) {
-    if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+  val grouped = remember(filtered, effectiveCategory) {
+    if (effectiveCategory == TunnelCategory.MY_CONFIGS) {
       if (filtered.isEmpty()) emptyMap() else mapOf("MY CONFIGS" to filtered)
     } else {
       filtered.groupBy { it.countryGroup.ifBlank { "${it.countryCode} CONFIGS" } }
@@ -236,7 +241,14 @@ fun ConfigsScreen(
 
     Spacer(Modifier.height(12.dp))
 
-    // My Configs / Tunnels / VIP 3-Tab Segmented Toggle (Screenshot 2)
+    // Tunnels / VIP segmented toggle (plus My Configs only when user adds/imports custom configs)
+    val visibleTabs = remember(hasMyConfigs) {
+      buildList {
+        if (hasMyConfigs) add(Triple(TunnelCategory.MY_CONFIGS, "My Configs", Icons.Filled.Person))
+        add(Triple(TunnelCategory.TUNNELS, "Tunnels", Icons.Filled.Verified))
+        add(Triple(TunnelCategory.VIP, "VIP", Icons.Filled.WorkspacePremium))
+      }
+    }
     Surface(
       modifier = Modifier.fillMaxWidth(),
       shape = RoundedCornerShape(16.dp),
@@ -248,12 +260,8 @@ fun ConfigsScreen(
           .fillMaxWidth()
           .padding(4.dp),
       ) {
-        listOf(
-          Triple(TunnelCategory.MY_CONFIGS, "My Configs", Icons.Filled.Person),
-          Triple(TunnelCategory.TUNNELS, "Tunnels", Icons.Filled.Verified),
-          Triple(TunnelCategory.VIP, "VIP", Icons.Filled.WorkspacePremium),
-        ).forEach { (cat, label, icon) ->
-          val active = selectedCategory == cat
+        visibleTabs.forEach { (cat, label, icon) ->
+          val active = effectiveCategory == cat
           Column(
             modifier = Modifier
               .weight(1f)
@@ -294,14 +302,14 @@ fun ConfigsScreen(
       ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
           Icon(
-            imageVector = if (selectedCategory == TunnelCategory.MY_CONFIGS) Icons.Filled.Person else Icons.Filled.Dns,
+            imageVector = if (effectiveCategory == TunnelCategory.MY_CONFIGS) Icons.Filled.Person else Icons.Filled.Dns,
             contentDescription = null,
             tint = colors.textDim,
             modifier = Modifier.size(44.dp),
           )
           Spacer(Modifier.height(10.dp))
           Text(
-            text = if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+            text = if (effectiveCategory == TunnelCategory.MY_CONFIGS) {
               "No custom configs saved yet"
             } else {
               "No configs in this tab yet"
@@ -336,7 +344,7 @@ fun ConfigsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                if (selectedCategory == TunnelCategory.MY_CONFIGS) {
+                if (effectiveCategory == TunnelCategory.MY_CONFIGS) {
                   Icon(
                     imageVector = Icons.Filled.Person,
                     contentDescription = null,
@@ -380,15 +388,14 @@ fun ConfigsScreen(
             ConfigItemCard(
               config = config,
               isSelected = config.id == settings.selectedConfigId,
-              isMyConfig = selectedCategory == TunnelCategory.MY_CONFIGS,
+              isMyConfig = effectiveCategory == TunnelCategory.MY_CONFIGS,
+              isVipLocked = config.category == TunnelCategory.VIP.name && !isVipApproved,
               onSelect = { onSelectConfig(config) },
-              onEdit = { onEditConfig(config) },
-              onRenew = { renewTarget = config },
-              onShare = { onShareConfig(config) },
-              onDelete = { onDeleteConfig(config) },
+              onOpenActions = { onOpenConfigActions(config) },
             )
           }
         }
+
         item { Spacer(Modifier.height(12.dp)) }
       }
     }
@@ -409,7 +416,7 @@ fun ConfigsScreen(
         SheetActionRow(
           icon = Icons.Filled.Description,
           title = "Import from file",
-          subtitle = ".nxt / .cfg / .ovpn / backup",
+          subtitle = ".nt / .dark / .nxt / .ovpn / backup",
           onClick = {
             showFileSheet = false
             onImportFromFileClick()
@@ -436,17 +443,6 @@ fun ConfigsScreen(
       }
     }
   }
-
-  renewTarget?.let { target ->
-    RenewServerDialog(
-      config = target,
-      onDismiss = { renewTarget = null },
-      onConfirmRenew = { days, user, pass, key ->
-        onRenewConfig(target.id, days, user, pass, key)
-        renewTarget = null
-      },
-    )
-  }
 }
 
 @Composable
@@ -454,14 +450,12 @@ private fun ConfigItemCard(
   config: TunnelConfig,
   isSelected: Boolean,
   isMyConfig: Boolean,
+  isVipLocked: Boolean,
   onSelect: () -> Unit,
-  onEdit: () -> Unit,
-  onRenew: () -> Unit,
-  onShare: () -> Unit,
-  onDelete: () -> Unit,
+  onOpenActions: () -> Unit,
 ) {
   val colors = LocalNexoraColors.current
-  var menuExpanded by remember { mutableStateOf(false) }
+  val showEndpointAndMenu = isMyConfig && !config.isLocked
 
   Surface(
     modifier = Modifier
@@ -505,15 +499,46 @@ private fun ConfigItemCard(
       Spacer(Modifier.width(12.dp))
 
       Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = config.name,
-          color = colors.textPrimary,
-          fontFamily = SpaceGroteskFontFamily,
-          fontWeight = FontWeight.Bold,
-          fontSize = 15.sp,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = config.name,
+            color = colors.textPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (isVipLocked || config.isLocked) {
+            Icon(
+              imageVector = Icons.Filled.Lock,
+              contentDescription = "Locked",
+              tint = colors.amber,
+              modifier = Modifier.size(14.dp),
+            )
+          }
+        }
+
+        if (!isMyConfig) {
+          val bengaliTagline = config.description.takeIf { desc ->
+            desc.any { it in '\u0980'..'\u09FF' }
+          } ?: "রবি- এয়ারটেল ফ্রি ইন্টারনেট"
+          Spacer(Modifier.height(3.dp))
+          Text(
+            text = bengaliTagline,
+            color = colors.textMuted,
+            fontFamily = HindSiliguriFontFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.5.sp,
+            lineHeight = 16.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
 
         Spacer(Modifier.height(6.dp))
 
@@ -526,88 +551,78 @@ private fun ConfigItemCard(
           }
         }
 
-        Spacer(Modifier.height(6.dp))
+        val ping = config.lastPingMs
+        if (showEndpointAndMenu) {
+          Spacer(Modifier.height(6.dp))
 
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = config.displayEndpoint(),
-            color = colors.textMuted,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-          )
-          val ping = config.lastPingMs
-          if (ping != null) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(6.dp)
-                  .clip(CircleShape)
-                  .background(if (ping > 0) colors.emerald else colors.amber)
-              )
-              Text(
-                text = if (ping > 0) "${ping}ms" else "--",
-                color = if (ping > 0) colors.emerald else colors.amber,
-                fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 11.sp,
-              )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text(
+              text = config.displayEndpoint(),
+              color = colors.textMuted,
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 12.sp,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f, fill = false),
+            )
+            if (ping != null) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Box(
+                  modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (ping > 0) colors.emerald else colors.amber)
+                )
+                Text(
+                  text = if (ping > 0) "${ping}ms" else "--",
+                  color = if (ping > 0) colors.emerald else colors.amber,
+                  fontFamily = JetBrainsMonoFontFamily,
+                  fontSize = 11.sp,
+                )
+              }
             }
           }
         }
       }
 
-      Box {
-        IconButton(onClick = { menuExpanded = true }) {
+      if (showEndpointAndMenu) {
+        IconButton(
+          onClick = onOpenActions,
+          modifier = Modifier.testTag("config_more_${config.id}"),
+        ) {
           Icon(
             imageVector = Icons.Filled.MoreVert,
             contentDescription = "Config options",
             tint = colors.textMuted,
           )
         }
-        DropdownMenu(
-          expanded = menuExpanded,
-          onDismissRequest = { menuExpanded = false },
-        ) {
-          DropdownMenuItem(
-            text = { Text("Renew Expiry") },
-            leadingIcon = { Icon(Icons.Filled.Autorenew, null) },
-            onClick = {
-              menuExpanded = false
-              onRenew()
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Edit Server") },
-            leadingIcon = { Icon(Icons.Filled.Edit, null) },
-            onClick = {
-              menuExpanded = false
-              onEdit()
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Share nexora://") },
-            leadingIcon = { Icon(Icons.Filled.Share, null) },
-            onClick = {
-              menuExpanded = false
-              onShare()
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Delete") },
-            leadingIcon = { Icon(Icons.Filled.DeleteOutline, null) },
-            onClick = {
-              menuExpanded = false
-              onDelete()
-            },
-          )
+      } else {
+        val ping = config.lastPingMs
+        if (ping != null) {
+          Spacer(Modifier.width(8.dp))
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Box(
+              modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(if (ping > 0) colors.emerald else colors.amber)
+            )
+            Text(
+              text = if (ping > 0) "${ping}ms" else "--",
+              color = if (ping > 0) colors.emerald else colors.amber,
+              fontFamily = JetBrainsMonoFontFamily,
+              fontSize = 11.sp,
+            )
+          }
         }
       }
     }
@@ -658,86 +673,4 @@ private fun SheetActionRow(
       )
     }
   }
-}
-
-@Composable
-private fun RenewServerDialog(
-  config: TunnelConfig,
-  onDismiss: () -> Unit,
-  onConfirmRenew: (Int, String, String, String) -> Unit,
-) {
-  val colors = LocalNexoraColors.current
-  var extraDays by remember { mutableIntStateOf(7) }
-  var username by remember { mutableStateOf(config.sshUsername) }
-  var password by remember { mutableStateOf(config.sshPassword) }
-  var publicKey by remember { mutableStateOf(config.slowDnsPublicKey) }
-
-  AlertDialog(
-    onDismissRequest = onDismiss,
-    containerColor = colors.card,
-    title = {
-      Text("Renew ${config.name}", color = colors.textPrimary, fontFamily = SpaceGroteskFontFamily)
-    },
-    text = {
-      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Extend expiry duration:", color = colors.textMuted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          listOf(3, 5, 7, 30).forEach { days ->
-            val selected = extraDays == days
-            Surface(
-              modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { extraDays = days },
-              color = if (selected) colors.emerald else colors.cardElevated,
-              shape = RoundedCornerShape(10.dp),
-            ) {
-              Text(
-                text = "+${days}d",
-                color = if (selected) Color(0xFF041209) else colors.textPrimary,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-              )
-            }
-          }
-        }
-        OutlinedTextField(
-          value = username,
-          onValueChange = { username = it },
-          label = { Text("New SSH Username (optional)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-          value = password,
-          onValueChange = { password = it },
-          label = { Text("New SSH Password (optional)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        if (config.tunnelOverDns) {
-          OutlinedTextField(
-            value = publicKey,
-            onValueChange = { publicKey = it },
-            label = { Text("SlowDNS Public Key") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-        }
-      }
-    },
-    confirmButton = {
-      Button(
-        onClick = { onConfirmRenew(extraDays, username, password, publicKey) },
-        colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
-      ) {
-        Text("Renew Now", fontWeight = FontWeight.Bold)
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text("Cancel", color = colors.textMuted)
-      }
-    },
-  )
 }

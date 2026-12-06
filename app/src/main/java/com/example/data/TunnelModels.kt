@@ -1,7 +1,5 @@
 package com.example.data
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
 import java.util.UUID
 
 enum class TunnelCategory {
@@ -16,9 +14,17 @@ enum class ProtocolEngine(val displayName: String) {
   OPENVPN("OpenVPN"),
 }
 
-@Entity(tableName = "tunnel_configs")
+enum class OfficialTweakType(val label: String, val description: String) {
+  CLOUDFRONT("CLOUDFRONT", "Cloudfront proxy payloads"),
+  DIRECT("DIRECT", "Direct connection without inject payload"),
+  DROPBEAR("DROPBEAR", "Dropbear SSH tunneling payload"),
+  HTTP("HTTP", "Custom HTTP header injection payload"),
+  INJECTED("INJECTED", "Multi-stage HTTP request injection"),
+  SSL("SSL", "TLS / SNI handshake spoofing"),
+}
+
 data class TunnelConfig(
-  @PrimaryKey val id: String = UUID.randomUUID().toString(),
+  val id: String = UUID.randomUUID().toString(),
   val name: String,
   val description: String = "",
   val countryCode: String = "BD",
@@ -39,8 +45,12 @@ data class TunnelConfig(
   val sni: String = "",
   val flow: String = "",
   val useOfficialServer: Boolean = false,
+  val officialServerId: String = "",
+  val tweakType: String = OfficialTweakType.CLOUDFRONT.label,
+  val useSni: Boolean = false,
   val useCustomPayload: Boolean = false,
   val customPayload: String = "GET / HTTP/1.1[crlf]Host: [host_port][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]",
+  val enhancedPayload: Boolean = false,
   val useProxy: Boolean = false,
   val proxyHost: String = "",
   val proxyPort: Int = 8080,
@@ -51,6 +61,7 @@ data class TunnelConfig(
   val expiresAtMillis: Long = System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000,
   val lastPingMs: Int? = null,
   val isDefault: Boolean = false,
+  val isLocked: Boolean = false,
   val createdAtMillis: Long = System.currentTimeMillis(),
 ) {
   fun isExpired(nowMillis: Long = System.currentTimeMillis()): Boolean {
@@ -61,7 +72,112 @@ data class TunnelConfig(
     return (expiresAtMillis - nowMillis).coerceAtLeast(0L)
   }
 
-  fun validateForConnect(): String? {
+  fun findOfficialTarget(allConfigs: List<TunnelConfig>): TunnelConfig? {
+    if (!useOfficialServer) return null
+    val pool = allConfigs.filter { it.category != TunnelCategory.MY_CONFIGS.name }
+    if (pool.isEmpty()) return null
+    return pool.firstOrNull { officialServerId.isNotBlank() && it.id == officialServerId }
+      ?: pool.firstOrNull { !it.isExpired() }
+      ?: pool.firstOrNull()
+  }
+
+  fun requiresVipAccess(allConfigs: List<TunnelConfig>): Boolean {
+    if (category == TunnelCategory.VIP.name) return true
+    if (useOfficialServer) {
+      val official = findOfficialTarget(allConfigs)
+      if (official?.category == TunnelCategory.VIP.name) return true
+    }
+    return false
+  }
+
+  fun resolveOfficialServer(allConfigs: List<TunnelConfig>): TunnelConfig {
+    if (!useOfficialServer) return this
+    val target = findOfficialTarget(allConfigs) ?: return this
+    val cleanTweak = tweakType.ifBlank { OfficialTweakType.CLOUDFRONT.label }
+    val wantsSsl = useSni || cleanTweak.equals(OfficialTweakType.SSL.label, ignoreCase = true)
+    val resolvedSni = when {
+      useSni && sni.trim().isNotBlank() -> sni.trim()
+      wantsSsl -> sni.trim().ifBlank { target.sni.ifBlank { target.host } }
+      else -> target.sni
+    }
+    val resolvedSecurity = when {
+      wantsSsl && target.protocolEngine == ProtocolEngine.V2RAY.name ->
+        if (target.security.equals("None", ignoreCase = true)) "TLS" else target.security
+      wantsSsl -> "SSL"
+      else -> target.security
+    }
+    val effectiveProxyHost = if (useProxy) {
+      val raw = proxyHost.trim()
+      if (raw.isBlank() || raw.equals("[Default]", ignoreCase = true)) {
+        target.proxyHost.ifBlank { target.host }
+      } else {
+        raw
+      }
+    } else {
+      target.proxyHost
+    }
+    val effectiveProxyPort = if (useProxy) {
+      proxyPort.coerceIn(1, 65535)
+    } else {
+      target.proxyPort
+    }
+    val effectiveUseProxy = if (useProxy) effectiveProxyHost.isNotBlank() else target.useProxy
+    val effectiveUsePayload = when {
+      useCustomPayload -> true
+      cleanTweak.equals(OfficialTweakType.DIRECT.label, ignoreCase = true) -> false
+      else -> target.useCustomPayload
+    }
+    val effectivePayload = if (useCustomPayload) customPayload else target.customPayload
+    val hasExplicitTcpTweak = useSni || useCustomPayload ||
+      (useProxy && proxyHost.trim().isNotBlank() && !proxyHost.trim().equals("[Default]", ignoreCase = true))
+    val resolvedTunnelOverDns = if (target.tunnelOverDns && hasExplicitTcpTweak) false else target.tunnelOverDns
+
+    return target.copy(
+      id = id,
+      name = name,
+      description = description.ifBlank { target.description },
+      category = category,
+      countryGroup = countryGroup,
+      security = resolvedSecurity,
+      sni = resolvedSni,
+      useOfficialServer = true,
+      officialServerId = target.id,
+      tweakType = cleanTweak,
+      useSni = useSni,
+      useCustomPayload = effectiveUsePayload,
+      customPayload = effectivePayload,
+      enhancedPayload = enhancedPayload,
+      useProxy = effectiveUseProxy,
+      proxyHost = effectiveProxyHost,
+      proxyPort = effectiveProxyPort,
+      tunnelOverDns = resolvedTunnelOverDns,
+      isLocked = isLocked,
+      createdAtMillis = createdAtMillis,
+    )
+  }
+
+  fun validateForConnect(allConfigs: List<TunnelConfig> = emptyList()): String? {
+    if (isExpired()) return "Selected configuration has expired"
+    if (useOfficialServer) {
+      if (useProxy && proxyHost.trim().isNotBlank() &&
+        !proxyHost.trim().equals("[Default]", ignoreCase = true) && proxyPort !in 1..65535
+      ) {
+        return "Proxy Port must be 1–65535"
+      }
+      if (allConfigs.isNotEmpty()) {
+        val target = findOfficialTarget(allConfigs)
+          ?: return "Selected official server is unavailable — reload feed"
+        return resolveOfficialServer(allConfigs).validateDirectFields()
+      }
+      if (officialServerId.isBlank()) {
+        return "Select an official server to ride"
+      }
+      return null
+    }
+    return validateDirectFields()
+  }
+
+  private fun validateDirectFields(): String? {
     if (isExpired()) return "Selected configuration has expired"
     if (tunnelOverDns) {
       val ns = slowDnsNameserver.trim().trimEnd('.')
@@ -117,6 +233,10 @@ data class TunnelConfig(
   }
 
   fun displayEndpoint(): String {
+    if (useOfficialServer) {
+      val mode = tweakType.ifBlank { OfficialTweakType.CLOUDFRONT.label }
+      return "Official Feed • $mode"
+    }
     if (tunnelOverDns) {
       val ns = slowDnsNameserver.ifBlank { host }.ifBlank { "not configured" }
       val res = dnsResolver.ifBlank { "8.8.8.8:53" }
@@ -127,6 +247,17 @@ data class TunnelConfig(
   }
 
   fun protocolChips(): List<String> {
+    if (useOfficialServer) {
+      return buildList {
+        add("OFFICIAL")
+        add(tweakType.ifBlank { OfficialTweakType.CLOUDFRONT.label })
+        when {
+          useSni -> add("SNI")
+          useCustomPayload -> add(if (enhancedPayload) "DPI+" else "PAYLOAD")
+          useProxy -> add("PROXY")
+        }
+      }.distinct()
+    }
     val chips = mutableListOf<String>()
     val baseProto = when (protocolEngine) {
       ProtocolEngine.V2RAY.name -> subProtocol.ifBlank { "VLESS" }
@@ -150,6 +281,9 @@ data class TunnelConfig(
   }
 
   fun primarySummaryLabel(): String {
+    if (useOfficialServer) {
+      return tweakType.ifBlank { OfficialTweakType.CLOUDFRONT.label }
+    }
     return when {
       tunnelOverDns -> "DNSTT"
       useCustomPayload -> "HTTP"
@@ -159,9 +293,8 @@ data class TunnelConfig(
   }
 }
 
-@Entity(tableName = "connection_history")
 data class ConnectionSession(
-  @PrimaryKey(autoGenerate = true) val id: Long = 0,
+  val id: Long = 0,
   val configName: String,
   val protocolLabel: String,
   val startedAtMillis: Long,
@@ -213,14 +346,58 @@ data class TunnelSettings(
   val telegramUrl: String = "https://t.me/NexoraZone45",
   val announcementTitle: String = "Announcement",
   val announcementBody: String = "সবাই আমাদের টেলিগ্রাম এ জয়েন থাকেন।\nযে কোন আপডেট তারাতারি পাবেন।",
+  val announcementIntervalHours: Int = 24,
+  val lastAnnouncementShownAtMs: Long = 0L,
   val hideAnnouncement: Boolean = false,
   val adminPin: String = "2026",
   val selectedConfigId: String = "",
   val autoHideExpired: Boolean = false,
+  val approvedHardwareIds: Set<String> = emptySet(),
 ) {
   companion object {
     const val DEFAULT_REMOTE_FEED_URL =
       "https://raw.githubusercontent.com/Esahak83/nexora-servers/main/configs.json"
+  }
+}
+
+object DeviceIdentity {
+  fun getHardwareId(context: android.content.Context): String {
+    val raw = runCatching {
+      android.provider.Settings.Secure.getString(
+        context.contentResolver,
+        android.provider.Settings.Secure.ANDROID_ID,
+      )
+    }.getOrNull().orEmpty()
+    val source = "nexora:${raw.ifBlank { "device" }}"
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+      .digest(source.toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }.take(32)
+  }
+
+  fun getDeviceKey(hardwareId: String): String {
+    return "NEXORA-${hardwareId.take(7).uppercase(java.util.Locale.US)}"
+  }
+
+  fun getDeviceSummary(): String {
+    val brand = android.os.Build.MANUFACTURER.orEmpty().trim()
+    val model = android.os.Build.MODEL.orEmpty().trim()
+    val fullName = if (model.startsWith(brand, ignoreCase = true)) {
+      model
+    } else {
+      "$brand $model".trim()
+    }
+    return "${fullName.ifBlank { "Android Device" }} (Android ${android.os.Build.VERSION.RELEASE ?: "?"})"
+  }
+
+  fun isVipApproved(approvedIds: Set<String>, hardwareId: String): Boolean {
+    if (approvedIds.isEmpty()) return false
+    val key = getDeviceKey(hardwareId)
+    val normalizedApproved = approvedIds
+      .map { it.trim().lowercase(java.util.Locale.US) }
+      .filter { it.isNotEmpty() }
+      .toSet()
+    return hardwareId.trim().lowercase(java.util.Locale.US) in normalizedApproved ||
+      key.lowercase(java.util.Locale.US) in normalizedApproved
   }
 }
 

@@ -8,16 +8,24 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ConfigSerializer
 import com.example.data.ConnectionSession
 import com.example.data.ConnectionStatus
+import com.example.data.DeviceIdentity
 import com.example.data.DeviceSessionInfo
 import com.example.data.FetchConsoleLine
 import com.example.data.FetchingModalState
+import com.example.data.ProtectedImportResult
+import com.example.data.ShareExportDestination
+import com.example.data.ShareProtectionEngine
+import com.example.data.ShareProtectionOptions
 import com.example.data.TunnelCategory
 import com.example.data.TunnelConfig
 import com.example.data.TunnelRepository
 import com.example.data.TunnelSettings
 import com.example.vpn.HandshakeDiagnosticResult
+import com.example.vpn.HotspotBridgeState
+import com.example.vpn.HotspotProxyBridge
 import com.example.vpn.NexoraVpnService
 import com.example.vpn.ProtocolProbeEngine
+import com.example.vpn.ShareNetworkInterface
 import com.example.vpn.TunnelEngineState
 import com.example.vpn.TunnelRuntimeState
 import java.util.concurrent.atomic.AtomicBoolean
@@ -48,9 +56,11 @@ enum class SubScreen {
   ADD_CONFIG,
   SPLIT_TUNNEL,
   ROUTE_RULES,
+  HOTSPOT_SHARE,
   DIAGNOSTICS,
   HISTORY,
   MY_ACCESS,
+  HELP_CENTER,
   DEVELOPER_INFO,
 }
 
@@ -76,6 +86,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   )
 
   val runtimeState: StateFlow<TunnelRuntimeState> = TunnelEngineState.state
+  val hotspotBridgeState: StateFlow<HotspotBridgeState> = HotspotProxyBridge.state
 
   private val _showSplash = MutableStateFlow(true)
   val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
@@ -95,7 +106,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _searchQuery = MutableStateFlow("")
   val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-  private val _selectedCategory = MutableStateFlow(TunnelCategory.MY_CONFIGS)
+  private val _selectedCategory = MutableStateFlow(TunnelCategory.TUNNELS)
   val selectedCategory: StateFlow<TunnelCategory> = _selectedCategory.asStateFlow()
 
   private val _sortByLatency = MutableStateFlow(false)
@@ -122,8 +133,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _isAdminUnlocked = MutableStateFlow(false)
   val isAdminUnlocked: StateFlow<Boolean> = _isAdminUnlocked.asStateFlow()
 
-  private val _toastMessage = MutableStateFlow<String?>(null)
-  val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+  data class ToastEvent(val id: Long, val message: String)
+
+  private val _toastMessage = MutableStateFlow<ToastEvent?>(null)
+  val toastMessage: StateFlow<ToastEvent?> = _toastMessage.asStateFlow()
 
   private val _promptReconnectAfterReload = MutableStateFlow(false)
   val promptReconnectAfterReload: StateFlow<Boolean> = _promptReconnectAfterReload.asStateFlow()
@@ -131,18 +144,37 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   private val _updateAvailablePendingReconnect = MutableStateFlow(false)
   val updateAvailablePendingReconnect: StateFlow<Boolean> = _updateAvailablePendingReconnect.asStateFlow()
 
+  private val _vipRequestServerName = MutableStateFlow<String?>(null)
+  val vipRequestServerName: StateFlow<String?> = _vipRequestServerName.asStateFlow()
+
+  private val _vipRequestSending = MutableStateFlow(false)
+  val vipRequestSending: StateFlow<Boolean> = _vipRequestSending.asStateFlow()
+
+  private val _vipRequestSent = MutableStateFlow(false)
+  val vipRequestSent: StateFlow<Boolean> = _vipRequestSent.asStateFlow()
+
+  private val _vipRequestError = MutableStateFlow<String?>(null)
+  val vipRequestError: StateFlow<String?> = _vipRequestError.asStateFlow()
+
+  private val _pendingPasswordImport = MutableStateFlow<Pair<String, Boolean>?>(null)
+  val pendingPasswordImport: StateFlow<Pair<String, Boolean>?> = _pendingPasswordImport.asStateFlow()
+
+  private val _importedHtmlNote = MutableStateFlow<Pair<String, String>?>(null)
+  val importedHtmlNote: StateFlow<Pair<String, String>?> = _importedHtmlNote.asStateFlow()
+
+  val deviceHardwareId: String by lazy { DeviceIdentity.getHardwareId(getApplication()) }
+  val deviceKey: String by lazy { DeviceIdentity.getDeviceKey(deviceHardwareId) }
+
   private val startupSyncCompleted = AtomicBoolean(false)
   private val tunnelSyncInFlight = AtomicBoolean(false)
   private var lastSuccessfulSyncAtMs = 0L
   private var userManuallyDisconnected = false
-  private var initialHideAnnouncement: Boolean = true
-  private var isInitialStartupSplash: Boolean = true
+  private var nextToastId = 0L
 
   init {
     viewModelScope.launch(Dispatchers.IO) {
       repository.ensureSeeded()
       val initialSettings = repository.settingsFlow.first()
-      initialHideAnnouncement = initialSettings.hideAnnouncement
       val feedUrl = initialSettings.remoteFeedUrl
 
       if (feedUrl.isNotBlank() && ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
@@ -157,8 +189,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
               isHighlight = true,
             )
             if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
-              _updateAvailablePendingReconnect.value = true
-              _promptReconnectAfterReload.value = true
+              autoReconnectAfterUpdate()
             }
           }
         }
@@ -169,14 +200,16 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       refreshDeviceInfo()
     }
     viewModelScope.launch {
-      var prevStatus = ConnectionStatus.DISCONNECTED
+      var prevStatus: ConnectionStatus? = null
       runtimeState.collect { rt ->
         val err = rt.errorMessage
         if (!err.isNullOrBlank()) {
           showToast(err)
           TunnelEngineState.update { it.copy(errorMessage = null) }
         }
-        if (rt.status == ConnectionStatus.CONNECTED && prevStatus != ConnectionStatus.CONNECTED) {
+        val wasFirst = prevStatus == null
+        if (!wasFirst && rt.status == ConnectionStatus.CONNECTED && prevStatus != ConnectionStatus.CONNECTED) {
+          showToast("Connected to Nexora Tunnel")
           launch {
             delay(800L)
             if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
@@ -199,7 +232,12 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
               }
             }
           }
-        } else if (rt.status == ConnectionStatus.DISCONNECTED && prevStatus == ConnectionStatus.CONNECTED) {
+        } else if (rt.status == ConnectionStatus.DISCONNECTED &&
+          (prevStatus == ConnectionStatus.CONNECTED || prevStatus == ConnectionStatus.CONNECTING)
+        ) {
+          if (err.isNullOrBlank()) {
+            showToast("Disconnected from Nexora Tunnel")
+          }
           _deviceInfo.value = repository.getLocalDeviceSnapshot()
         }
         prevStatus = rt.status
@@ -207,14 +245,20 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun isDeviceVipApproved(currentSettings: TunnelSettings = settings.value): Boolean {
+    return DeviceIdentity.isVipApproved(currentSettings.approvedHardwareIds, deviceHardwareId)
+  }
+
   private suspend fun findLatestConnectableConfig(): TunnelConfig? {
     val all = repository.getAllConfigsOnce()
     val currentSettings = repository.settingsFlow.first()
-    val selected = all.firstOrNull { it.id == currentSettings.selectedConfigId }
-    if (selected != null && selected.validateForConnect() == null) {
+    val vipApproved = isDeviceVipApproved(currentSettings)
+    val allowed = if (vipApproved) all else all.filter { !it.requiresVipAccess(all) }
+    val selected = allowed.firstOrNull { it.id == currentSettings.selectedConfigId }
+    if (selected != null && selected.validateForConnect(all) == null) {
       return selected
     }
-    return all.firstOrNull { it.validateForConnect() == null }
+    return allowed.firstOrNull { it.validateForConnect(all) == null }
   }
 
   private suspend fun syncThroughConnectedTunnel(showDialogIfChanged: Boolean) {
@@ -228,15 +272,15 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
         startupSyncCompleted.set(true)
         lastSuccessfulSyncAtMs = System.currentTimeMillis()
         if (data.configsChanged) {
-          _updateAvailablePendingReconnect.value = true
-          if (showDialogIfChanged && runtimeState.value.status == ConnectionStatus.CONNECTED) {
-            _promptReconnectAfterReload.value = true
-          }
           TunnelEngineState.appendLog(
-            "[SYNC] New server available: ${data.latestConfigName ?: "Updated"} — tap Reconnect",
+            "[SYNC] New server available: ${data.latestConfigName ?: "Updated"} — reconnecting",
             isHighlight = true,
           )
-          showToast("New server updated — tap Reconnect")
+          if (showDialogIfChanged && runtimeState.value.status == ConnectionStatus.CONNECTED) {
+            autoReconnectAfterUpdate()
+          } else {
+            _updateAvailablePendingReconnect.value = true
+          }
         }
       }
     } finally {
@@ -244,7 +288,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
-  fun onAppForegroundResume() {
+  fun onAppForegroundResume(canShowPopup: Boolean = true) {
+    if (canShowPopup) {
+      checkAnnouncementIfDue(forceDelayMs = 120L)
+    }
     if (runtimeState.value.status != ConnectionStatus.CONNECTED) return
     val elapsed = System.currentTimeMillis() - lastSuccessfulSyncAtMs
     if (elapsed < 45_000L) return
@@ -254,18 +301,25 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun onSplashAnimationFinished() {
-    if (!_showSplash.value) return
     _showSplash.value = false
-    if (isInitialStartupSplash) {
-      isInitialStartupSplash = false
-      viewModelScope.launch {
-        val hideAnnouncement = withContext(Dispatchers.IO) {
-          runCatching { repository.settingsFlow.first().hideAnnouncement }
-            .getOrDefault(initialHideAnnouncement)
-        }
-        if (!hideAnnouncement) {
-          delay(180L)
-          _showAnnouncement.value = true
+    checkAnnouncementIfDue(forceDelayMs = 160L)
+  }
+
+  fun checkAnnouncementIfDue(forceDelayMs: Long = 160L) {
+    if (_showAnnouncement.value) return
+    viewModelScope.launch {
+      val s = withContext(Dispatchers.IO) {
+        runCatching { repository.settingsFlow.first() }.getOrNull()
+      } ?: return@launch
+      if (s.hideAnnouncement) return@launch
+      val now = System.currentTimeMillis()
+      val intervalMs = s.announcementIntervalHours.coerceAtLeast(1).toLong() * 3_600_000L
+      val due = s.lastAnnouncementShownAtMs <= 0L || (now - s.lastAnnouncementShownAtMs) >= intervalMs
+      if (due && !_showAnnouncement.value) {
+        if (forceDelayMs > 0L) delay(forceDelayMs)
+        _showAnnouncement.value = true
+        repository.updateSettings { cur ->
+          cur.copy(lastAnnouncementShownAtMs = System.currentTimeMillis())
         }
       }
     }
@@ -273,12 +327,32 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun dismissAnnouncement() {
     _showAnnouncement.value = false
+    viewModelScope.launch {
+      repository.updateSettings { it.copy(lastAnnouncementShownAtMs = System.currentTimeMillis()) }
+    }
   }
 
   fun dismissAnnouncementPermanently() {
     _showAnnouncement.value = false
     viewModelScope.launch {
-      repository.updateSettings { it.copy(hideAnnouncement = true) }
+      repository.updateSettings {
+        it.copy(
+          hideAnnouncement = true,
+          lastAnnouncementShownAtMs = System.currentTimeMillis(),
+        )
+      }
+    }
+  }
+
+  fun resetAnnouncementTimer() {
+    viewModelScope.launch {
+      repository.updateSettings {
+        it.copy(
+          hideAnnouncement = false,
+          lastAnnouncementShownAtMs = 0L,
+        )
+      }
+      showToast("Popup timer reset — will show on next launch")
     }
   }
 
@@ -288,6 +362,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun openSubScreen(screen: SubScreen, configToEdit: TunnelConfig? = null) {
+    if (screen == SubScreen.ADD_CONFIG && configToEdit?.isLocked == true) {
+      showToast("This configuration is locked")
+      return
+    }
     _editingConfig.value = configToEdit
     _subScreen.value = screen
   }
@@ -313,10 +391,74 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun selectConfig(config: TunnelConfig) {
     viewModelScope.launch {
+      if (config.category == TunnelCategory.VIP.name && !isDeviceVipApproved()) {
+        openVipRequestDialog(config.name)
+        return@launch
+      }
       repository.updateSettings { it.copy(selectedConfigId = config.id) }
       _currentTab.value = MainTab.HOME
       _subScreen.value = SubScreen.NONE
       TunnelEngineState.appendLog("Selected config: ${config.name} (${config.primarySummaryLabel()})")
+    }
+  }
+
+  fun openVipRequestDialog(serverName: String? = null) {
+    _vipRequestError.value = null
+    _vipRequestSent.value = false
+    _vipRequestServerName.value = serverName?.takeIf { it.isNotBlank() } ?: "VIP Tunnel"
+  }
+
+  fun dismissVipRequestDialog() {
+    _vipRequestServerName.value = null
+    _vipRequestError.value = null
+    _vipRequestSending.value = false
+  }
+
+  fun submitVipTelegramRequest(note: String) {
+    if (_vipRequestSending.value) return
+    val serverName = _vipRequestServerName.value ?: "VIP Tunnel"
+    viewModelScope.launch {
+      _vipRequestSending.value = true
+      _vipRequestError.value = null
+      val res = repository.sendTelegramVipRequest(
+        hardwareId = deviceHardwareId,
+        deviceKey = deviceKey,
+        serverName = serverName,
+        requesterNote = note,
+      )
+      _vipRequestSending.value = false
+      if (res.isSuccess) {
+        _vipRequestSent.value = true
+        showToast("VIP request sent to admin on Telegram!")
+      } else {
+        _vipRequestError.value = res.exceptionOrNull()?.message ?: "Failed to send Telegram request"
+      }
+    }
+  }
+
+  fun refreshVipApprovalNow() {
+    if (_vipRequestSending.value) return
+    viewModelScope.launch {
+      _vipRequestSending.value = true
+      _vipRequestError.value = null
+      val feedUrl = settings.value.remoteFeedUrl.ifBlank { repository.settingsFlow.first().remoteFeedUrl }
+      val syncRes = if (feedUrl.isNotBlank()) {
+        repository.fetchRemoteFeed(feedUrl, shortTimeout = true)
+      } else {
+        Result.failure(IllegalStateException("No Remote Config URL configured"))
+      }
+      val latestSettings = repository.settingsFlow.first()
+      val approved = isDeviceVipApproved(latestSettings)
+      _vipRequestSending.value = false
+      if (approved) {
+        _vipRequestServerName.value = null
+        _vipRequestSent.value = false
+        showToast("VIP Access unlocked for $deviceKey!")
+      } else if (syncRes.isFailure) {
+        _vipRequestError.value = "Sync failed (${syncRes.exceptionOrNull()?.message}). Check connection and retry."
+      } else {
+        _vipRequestError.value = "Still pending — admin hasn't added $deviceKey yet."
+      }
     }
   }
 
@@ -345,12 +487,18 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
       return
     }
+    val allConfigs = configs.value
     val selected = activeConfig()
     if (selected == null) {
       showToast("Add or select a valid configuration first")
       return
     }
-    val validationError = selected.validateForConnect()
+    if (selected.requiresVipAccess(allConfigs) && !isDeviceVipApproved()) {
+      openVipRequestDialog(selected.name)
+      showToast("VIP approval required for this Hardware ID")
+      return
+    }
+    val validationError = selected.validateForConnect(allConfigs)
     if (validationError != null) {
       showToast(validationError)
       return
@@ -365,6 +513,13 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
   fun launchVpnService(configId: String = activeConfig()?.id.orEmpty()) {
     if (configId.isBlank()) return
+    val allConfigs = configs.value
+    val targetCfg = allConfigs.firstOrNull { it.id == configId } ?: activeConfig()
+    if (targetCfg?.requiresVipAccess(allConfigs) == true && !isDeviceVipApproved()) {
+      openVipRequestDialog(targetCfg.name)
+      showToast("VIP approval required for this Hardware ID")
+      return
+    }
     userManuallyDisconnected = false
     if (!ProtocolProbeEngine.hasActiveInternetConnection(getApplication())) {
       showToast("No internet connection. Turn on Mobile Data or Wi-Fi.")
@@ -447,7 +602,10 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
 
       if (statusNow == ConnectionStatus.CONNECTED || statusNow == ConnectionStatus.CONNECTING) {
         disconnectVpn(fromUser = false)
-        delay(500L)
+        withTimeoutOrNull(1_800L) {
+          runtimeState.first { it.status == ConnectionStatus.DISCONNECTED }
+        }
+        delay(350L)
       }
       val prepareIntent = VpnService.prepare(app)
       if (prepareIntent != null) {
@@ -455,6 +613,20 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       } else {
         launchVpnService(target.id)
       }
+    }
+  }
+
+  private fun autoReconnectAfterUpdate() {
+    val active = activeConfig()
+    val usesRemoteFeed = active == null ||
+      active.category != TunnelCategory.MY_CONFIGS.name ||
+      active.useOfficialServer
+    if (!usesRemoteFeed) return
+    _updateAvailablePendingReconnect.value = true
+    _promptReconnectAfterReload.value = false
+    showToast("Config updated • Reconnecting...")
+    reconnectVpn {
+      _promptReconnectAfterReload.value = true
     }
   }
 
@@ -522,19 +694,23 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
       )
       delay(450L)
       _fetchingState.value = FetchingModalState(visible = false)
-      showToast(summary)
-
-      if (runtimeState.value.status == ConnectionStatus.CONNECTED) {
-        if (syncData?.configsChanged == true) {
-          _updateAvailablePendingReconnect.value = true
-        }
-        _promptReconnectAfterReload.value = true
+      val isCurrentlyActive = runtimeState.value.status == ConnectionStatus.CONNECTED ||
+        runtimeState.value.status == ConnectionStatus.CONNECTING
+      if (isCurrentlyActive && syncData?.configsChanged == true) {
+        autoReconnectAfterUpdate()
+      } else {
+        showToast(summary)
       }
     }
   }
 
   fun saveConfig(config: TunnelConfig) {
     viewModelScope.launch {
+      val existing = configs.value.firstOrNull { it.id == config.id }
+      if (existing?.isLocked == true) {
+        showToast("Locked configurations cannot be edited")
+        return@launch
+      }
       repository.saveConfig(config)
       repository.updateSettings { it.copy(selectedConfigId = config.id) }
       _selectedCategory.value = TunnelCategory.entries.firstOrNull { it.name == config.category } ?: TunnelCategory.MY_CONFIGS
@@ -544,40 +720,83 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun deleteConfig(config: TunnelConfig) {
+    if (config.category != TunnelCategory.MY_CONFIGS.name || config.isLocked) return
     viewModelScope.launch {
       repository.deleteConfig(config.id)
+      val hasAnyMyConfigs = repository.getAllConfigsOnce().any { it.category == TunnelCategory.MY_CONFIGS.name }
+      if (!hasAnyMyConfigs && _selectedCategory.value == TunnelCategory.MY_CONFIGS) {
+        _selectedCategory.value = TunnelCategory.TUNNELS
+      }
       showToast("Deleted ${config.name}")
     }
   }
 
   fun renewConfig(configId: String, extraDays: Int, newUser: String, newPass: String, newKey: String) {
+    val target = configs.value.firstOrNull { it.id == configId }
+    if (target != null && (target.category != TunnelCategory.MY_CONFIGS.name || target.isLocked)) return
     viewModelScope.launch {
       repository.renewConfig(configId, extraDays, newUser, newPass, newKey)
       showToast("Renewed config (+${extraDays}d)")
     }
   }
 
-  fun importRawConfig(rawText: String, openEditIfSingle: Boolean = false) {
+  fun importRawConfig(rawText: String, openEditIfSingle: Boolean = false, passwordAttempt: String? = null) {
     viewModelScope.launch {
-      try {
-        val parsed = ConfigSerializer.parseAnyImportedInput(rawText)
-        if (parsed.isEmpty()) {
-          showToast("No valid configurations found")
-          return@launch
+      when (
+        val result = withContext(Dispatchers.IO) {
+          ShareProtectionEngine.importAnyWithProtection(getApplication(), rawText, passwordAttempt)
         }
-        repository.saveAllConfigs(parsed)
-        repository.updateSettings { it.copy(selectedConfigId = parsed.first().id) }
-        _selectedCategory.value = TunnelCategory.MY_CONFIGS
-        if (openEditIfSingle && parsed.size == 1) {
-          _editingConfig.value = parsed.first()
-        } else {
-          closeSubScreen()
+      ) {
+        is ProtectedImportResult.PasswordRequired -> {
+          _pendingPasswordImport.value = result.rawInput to result.wrongPasswordAttempt
         }
-        showToast("Imported ${parsed.size} configuration(s)")
-      } catch (e: Exception) {
-        showToast(e.localizedMessage ?: "Failed to parse configuration")
+        is ProtectedImportResult.Blocked -> {
+          _pendingPasswordImport.value = null
+          showToast(result.reason)
+        }
+        is ProtectedImportResult.Success -> {
+          _pendingPasswordImport.value = null
+          val parsed = result.configs
+          if (parsed.isEmpty()) {
+            showToast("No valid configurations found")
+            return@launch
+          }
+          repository.saveAllConfigs(parsed)
+          repository.updateSettings { it.copy(selectedConfigId = parsed.first().id) }
+          _selectedCategory.value = TunnelCategory.MY_CONFIGS
+          if (openEditIfSingle && parsed.size == 1 && !parsed.first().isLocked) {
+            _editingConfig.value = parsed.first()
+          } else {
+            closeSubScreen()
+          }
+          if (!result.htmlNote.isNullOrBlank()) {
+            _importedHtmlNote.value = parsed.first().name to result.htmlNote
+          }
+          showToast("Imported ${parsed.size} configuration(s)")
+        }
       }
     }
+  }
+
+  fun submitImportPassword(password: String) {
+    val pendingRaw = _pendingPasswordImport.value?.first ?: return
+    importRawConfig(rawText = pendingRaw, openEditIfSingle = false, passwordAttempt = password)
+  }
+
+  fun dismissImportPassword() {
+    _pendingPasswordImport.value = null
+  }
+
+  fun dismissImportedHtmlNote() {
+    _importedHtmlNote.value = null
+  }
+
+  suspend fun exportProtectedConfig(
+    config: TunnelConfig,
+    options: ShareProtectionOptions,
+    destination: ShareExportDestination,
+  ): String = withContext(Dispatchers.IO) {
+    ShareProtectionEngine.exportConfig(getApplication(), config, options, destination)
   }
 
   suspend fun exportFeedJson(): String = repository.exportAllAsJson()
@@ -614,7 +833,7 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
     }
     viewModelScope.launch {
       _diagnosticRunning.value = true
-      val res = ProtocolProbeEngine.runConfigHandshake(cfg)
+      val res = ProtocolProbeEngine.runConfigHandshake(cfg, allConfigs = configs.value)
       _diagnosticResult.value = res
       _diagnosticRunning.value = false
       res.steps.forEach { TunnelEngineState.appendLog(it) }
@@ -624,6 +843,30 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   fun clearLogs() {
     TunnelEngineState.clearLogs()
     showToast("Logs cleared")
+  }
+
+  fun toggleHotspotShare(enabled: Boolean) {
+    if (!enabled) {
+      HotspotProxyBridge.stop()
+      return
+    }
+    val runtime = runtimeState.value
+    if (runtime.status != ConnectionStatus.CONNECTED || runtime.socksPort <= 0) {
+      showToast("Connect the tunnel first")
+      return
+    }
+    val started = HotspotProxyBridge.start(runtime.socksPort)
+    if (!started) {
+      showToast(HotspotProxyBridge.state.value.errorMessage ?: "Unable to start hotspot share")
+    }
+  }
+
+  fun refreshHotspotInterfaces() {
+    HotspotProxyBridge.refreshInterfaces()
+  }
+
+  fun selectHotspotInterface(entry: ShareNetworkInterface) {
+    HotspotProxyBridge.selectInterface(entry)
   }
 
   fun clearHistory() {
@@ -649,7 +892,9 @@ class TunnelViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun showToast(message: String) {
-    _toastMessage.value = message
+    if (message.isBlank()) return
+    nextToastId += 1L
+    _toastMessage.value = ToastEvent(id = nextToastId, message = message)
   }
 
   fun consumeToast() {

@@ -208,15 +208,19 @@ class SshTunnelEngine(
 
       val effectiveHost = config.host.trim().ifBlank { host }
       val effectivePort = config.port.coerceIn(1, 65535)
-      val useProxy = config.useProxy && config.proxyHost.isNotBlank()
+      val resolvedProxyHost = config.proxyHost.trim().let { rawProxy ->
+        if (rawProxy.equals("[Default]", ignoreCase = true)) effectiveHost else rawProxy
+      }
+      val useProxy = config.useProxy && resolvedProxyHost.isNotBlank()
       val useSsl = config.security.equals("TLS", ignoreCase = true) ||
         config.security.equals("SSL", ignoreCase = true)
 
       var transportSocket: Socket = raw
       if (useProxy) {
-        val pHost = config.proxyHost.trim()
+        val pHost = resolvedProxyHost
         val pPort = config.proxyPort.coerceIn(1, 65535)
-        onLog("[HTTP] Connecting via proxy $pHost:$pPort -> $effectiveHost:$effectivePort", false)
+        val proxyLogTarget = if (config.useOfficialServer) "official server" else "$effectiveHost:$effectivePort"
+        onLog("[HTTP] Connecting via proxy $pHost:$pPort -> $proxyLogTarget", false)
         raw.connect(InetSocketAddress(pHost, pPort), 12_000)
         raw.soTimeout = 15_000
         val out = raw.getOutputStream()
@@ -226,7 +230,13 @@ class SshTunnelEngine(
         } else {
           "CONNECT $effectiveHost:$effectivePort HTTP/1.1\r\nHost: $effectiveHost:$effectivePort\r\nProxy-Connection: Keep-Alive\r\n\r\n"
         }
-        sendPayloadAndConsumeHttpHeader(reqText, out, inp, requireHttp200 = true)
+        sendPayloadAndConsumeHttpHeader(
+          payload = reqText,
+          out = out,
+          inp = inp,
+          requireHttp200 = true,
+          enhancedSplit = config.enhancedPayload,
+        )
         activeInput = inp
         activeOutput = out
       } else {
@@ -253,7 +263,13 @@ class SshTunnelEngine(
         val out = transportSocket.getOutputStream()
         val inp = PushbackInputStream(transportSocket.getInputStream(), 8192)
         val reqText = formatPayloadTemplate(config.customPayload, effectiveHost, effectivePort)
-        sendPayloadAndConsumeHttpHeader(reqText, out, inp, requireHttp200 = false)
+        sendPayloadAndConsumeHttpHeader(
+          payload = reqText,
+          out = out,
+          inp = inp,
+          requireHttp200 = false,
+          enhancedSplit = config.enhancedPayload,
+        )
         activeInput = inp
         activeOutput = out
       } else if (!useProxy) {
@@ -274,13 +290,26 @@ class SshTunnelEngine(
     }
 
     private fun formatPayloadTemplate(template: String, host: String, port: Int): String {
-      return template
+      val trimmed = template.trim()
+      if (trimmed.equals("[raw]", ignoreCase = true)) {
+        return "CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n\r\n"
+      }
+      val resolvedRotate = trimmed.replace(Regex("\\[rotate=([^\\]]+)]")) { match ->
+        val rawValue = match.groupValues.getOrNull(1).orEmpty()
+        if (rawValue.contains(";") && !rawValue.startsWith("http", ignoreCase = true)) {
+          rawValue.split(";").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: host
+        } else {
+          host
+        }
+      }
+      return resolvedRotate
+        .replace("[method]", "CONNECT")
         .replace("[host_port]", "$host:$port")
         .replace("[ssh]", "$host:$port")
         .replace("[host]", host)
         .replace("[port]", port.toString())
         .replace("[protocol]", "HTTP/1.1")
-        .replace("[ua]", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36")
+        .replace("[ua]", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36")
         .replace("[crlf]", "\r\n")
         .replace("[lfcr]", "\n\r")
         .replace("[cr]", "\r")
@@ -292,14 +321,30 @@ class SshTunnelEngine(
       out: OutputStream,
       inp: PushbackInputStream,
       requireHttp200: Boolean,
+      enhancedSplit: Boolean,
     ) {
-      val segments = payload.replace("[delay_split]", "[split]").split("[split]")
+      val segments = payload
+        .replace("[delay_split]", "[split]")
+        .replace("[instant_split]", "[split]")
+        .split("[split]")
       for (seg in segments) {
-        if (seg.isNotEmpty()) {
-          out.write(seg.toByteArray(Charsets.UTF_8))
+        if (seg.isEmpty()) continue
+        val bytes = seg.toByteArray(Charsets.UTF_8)
+        if (enhancedSplit && bytes.size > 24) {
+          var offset = 0
+          val chunkSize = 24
+          while (offset < bytes.size) {
+            val end = (offset + chunkSize).coerceAtMost(bytes.size)
+            out.write(bytes, offset, end - offset)
+            out.flush()
+            offset = end
+            if (offset < bytes.size) Thread.sleep(25)
+          }
+        } else {
+          out.write(bytes)
           out.flush()
-          if (segments.size > 1) Thread.sleep(100)
         }
+        if (segments.size > 1) Thread.sleep(100)
       }
 
       val probe = ByteArray(5)

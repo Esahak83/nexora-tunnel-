@@ -91,6 +91,7 @@ class NexoraVpnService : VpnService() {
   }
 
   private fun stopAllEngines() {
+    runCatching { HotspotProxyBridge.stop() }
     runCatching { hevBridge?.stop() }
     hevBridge = null
     runCatching { tunnelInterface?.close() }
@@ -103,6 +104,7 @@ class NexoraVpnService : VpnService() {
 
   private fun failAndStop(errorMsg: String) {
     TunnelEngineState.appendLog(errorMsg, isError = true)
+    connectedSinceMillis = 0L
     releaseWakeLock()
     stopAllEngines()
     TunnelEngineState.update {
@@ -133,17 +135,27 @@ class NexoraVpnService : VpnService() {
 
       val db = NexoraDatabase.getInstance(applicationContext)
       val settings = SettingsDataStore(applicationContext).settingsFlow.first()
-      val config = db.configDao().getConfigById(configId)
+      val allConfigs = db.configDao().getAllConfigsOnce()
+      val rawConfig = allConfigs.firstOrNull { it.id == configId }
 
-      if (config == null) {
+      if (rawConfig == null) {
         failAndStop("Select a valid configuration first")
         return@launch
       }
 
-      val validationErr = config.validateForConnect()
+      val validationErr = rawConfig.validateForConnect(allConfigs)
       if (validationErr != null) {
         failAndStop(validationErr)
         return@launch
+      }
+
+      val config = if (rawConfig.useOfficialServer) {
+        TunnelEngineState.appendLog(
+          "Resolving live official server for ${rawConfig.name} (${rawConfig.tweakType})...",
+        )
+        rawConfig.resolveOfficialServer(allConfigs)
+      } else {
+        rawConfig
       }
 
       if (config.protocolEngine == ProtocolEngine.OPENVPN.name) {
@@ -154,9 +166,9 @@ class NexoraVpnService : VpnService() {
       TunnelEngineState.update {
         it.copy(
           status = ConnectionStatus.CONNECTING,
-          activeConfigId = config.id,
-          activeConfigName = config.name,
-          activeProtocolLabel = config.primarySummaryLabel(),
+          activeConfigId = rawConfig.id,
+          activeConfigName = rawConfig.name,
+          activeProtocolLabel = rawConfig.primarySummaryLabel(),
           elapsedSeconds = 0L,
           downloadBps = 0L,
           uploadBps = 0L,
@@ -170,7 +182,7 @@ class NexoraVpnService : VpnService() {
       }
 
       TunnelEngineState.appendLog(
-        "Starting ${config.name} (${config.primarySummaryLabel()} / ${config.network})",
+        "Starting ${rawConfig.name} (${rawConfig.primarySummaryLabel()} / ${config.network})",
         isHighlight = true,
       )
 
@@ -273,7 +285,7 @@ class NexoraVpnService : VpnService() {
         "Tunnel connected (${config.name} • 127.0.0.1:$socksPort)",
         isHighlight = true,
       )
-      updateNotification("Connected • ${config.name}")
+      updateNotification("Connected • ${config.name} • 00:00:00")
 
       startTelemetryLoop(config, settings, socksPort)
     }
@@ -458,6 +470,7 @@ class NexoraVpnService : VpnService() {
             totalBytesOut = totalTx,
           )
         }
+        updateNotification("Connected • ${config.name} • ${formatNotificationDuration(tick)}")
       }
     }
   }
@@ -591,6 +604,28 @@ class NexoraVpnService : VpnService() {
     wakeLock = null
   }
 
+  private fun ensureNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+        val channel = NotificationChannel(
+          CHANNEL_ID,
+          "NEXORA TUNNEL Status",
+          NotificationManager.IMPORTANCE_LOW,
+        )
+        nm.createNotificationChannel(channel)
+      }
+    }
+  }
+
+  private fun formatNotificationDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0L)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    return String.format(java.util.Locale.US, "%02d:%02d:%02d", h, m, s)
+  }
+
   private fun updateNotification(text: String) {
     runCatching {
       val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -599,15 +634,7 @@ class NexoraVpnService : VpnService() {
   }
 
   private fun buildNotification(contentText: String): Notification {
-    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val channel = NotificationChannel(
-        CHANNEL_ID,
-        "NEXORA TUNNEL Status",
-        NotificationManager.IMPORTANCE_LOW,
-      )
-      nm.createNotificationChannel(channel)
-    }
+    ensureNotificationChannel()
 
     val openIntent = PendingIntent.getActivity(
       this,
@@ -623,15 +650,26 @@ class NexoraVpnService : VpnService() {
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    return NotificationCompat.Builder(this, CHANNEL_ID)
+    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_vpn_notification)
       .setContentTitle(getString(R.string.app_name))
       .setContentText(contentText)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
+      .setSilent(true)
+      .setShowWhen(true)
       .setContentIntent(openIntent)
       .addAction(0, "Disconnect", stopIntent)
-      .build()
+
+    if (connectedSinceMillis > 0L) {
+      builder
+        .setWhen(connectedSinceMillis)
+        .setUsesChronometer(true)
+    } else {
+      builder.setUsesChronometer(false)
+    }
+
+    return builder.build()
   }
 
   override fun onRevoke() {

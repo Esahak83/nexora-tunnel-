@@ -159,8 +159,9 @@ object ProtocolProbeEngine {
   suspend fun runConfigHandshake(
     config: TunnelConfig,
     vpnService: VpnService? = null,
+    allConfigs: List<TunnelConfig> = emptyList(),
   ): HandshakeDiagnosticResult = withContext(Dispatchers.IO) {
-    val validationError = config.validateForConnect()
+    val validationError = config.validateForConnect(allConfigs)
     if (validationError != null) {
       return@withContext HandshakeDiagnosticResult(
         success = false,
@@ -169,16 +170,17 @@ object ProtocolProbeEngine {
         steps = listOf("[ERR] $validationError"),
       )
     }
+    val resolvedConfig = config.resolveOfficialServer(allConfigs)
 
     val steps = mutableListOf<String>()
     var bestLatency = -1
 
-    if (config.tunnelOverDns) {
-      val resolver = config.dnsResolver.ifBlank { "1.1.1.1:53" }
-      val ns = config.slowDnsNameserver.trim()
-      val keyClean = config.slowDnsPublicKey.trim()
-      steps += "[DNSTT] Public Key loaded (${keyClean.take(12)}...) -> NS $ns"
-      steps += "[DNS] Probing SlowDNS resolver $resolver -> NS $ns"
+    if (resolvedConfig.tunnelOverDns) {
+      val resolver = resolvedConfig.dnsResolver.ifBlank { "1.1.1.1:53" }
+      val ns = resolvedConfig.slowDnsNameserver.trim()
+      val keyClean = resolvedConfig.slowDnsPublicKey.trim()
+      steps += "[DNSTT] Public Key loaded (${keyClean.take(12)}...) -> NS ${if (resolvedConfig.useOfficialServer) "Official Server" else ns}"
+      steps += "[DNS] Probing SlowDNS resolver $resolver"
       val (dnsOk, dnsRtt) = probeSlowDnsUdp(resolver, ns, vpnService)
       if (dnsOk && dnsRtt > 0) {
         bestLatency = dnsRtt
@@ -190,7 +192,7 @@ object ProtocolProbeEngine {
           steps = steps,
         )
       } else {
-        steps += "[DNS] SlowDNS failed: $resolver returned no valid response for $ns"
+        steps += "[DNS] SlowDNS failed: $resolver returned no valid response"
         return@withContext HandshakeDiagnosticResult(
           success = false,
           latencyMs = -1,
@@ -200,16 +202,19 @@ object ProtocolProbeEngine {
       }
     }
 
-    val parsedOvpnRemote = if (config.protocolEngine == ProtocolEngine.OPENVPN.name && config.host.isBlank()) {
-      extractOvpnRemote(config.ovpnProfileText)
+    val parsedOvpnRemote = if (resolvedConfig.protocolEngine == ProtocolEngine.OPENVPN.name && resolvedConfig.host.isBlank()) {
+      extractOvpnRemote(resolvedConfig.ovpnProfileText)
     } else {
       null
     }
 
-    val effectiveHost = parsedOvpnRemote?.first ?: config.host.trim()
-    val effectivePort = parsedOvpnRemote?.second ?: config.port
-    val targetHost = if (config.useProxy && config.proxyHost.isNotBlank()) config.proxyHost.trim() else effectiveHost
-    val targetPort = if (config.useProxy && config.proxyHost.isNotBlank()) config.proxyPort else effectivePort
+    val effectiveHost = parsedOvpnRemote?.first ?: resolvedConfig.host.trim()
+    val effectivePort = parsedOvpnRemote?.second ?: resolvedConfig.port
+    val cleanProxyHost = resolvedConfig.proxyHost.trim().let { raw ->
+      if (raw.equals("[Default]", ignoreCase = true)) effectiveHost else raw
+    }
+    val targetHost = if (resolvedConfig.useProxy && cleanProxyHost.isNotBlank()) cleanProxyHost else effectiveHost
+    val targetPort = if (resolvedConfig.useProxy && cleanProxyHost.isNotBlank()) resolvedConfig.proxyPort else effectivePort
 
     if (targetHost.isBlank()) {
       return@withContext HandshakeDiagnosticResult(
@@ -220,23 +225,24 @@ object ProtocolProbeEngine {
       )
     }
 
+    val displayTarget = if (resolvedConfig.useOfficialServer) "Official Server" else "$targetHost:$targetPort"
     val tcpMs = measureTcpLatency(targetHost, targetPort, vpnService)
     if (tcpMs > 0) {
       bestLatency = tcpMs
-      steps += "[TCP] Connected to $targetHost:$targetPort in ${tcpMs}ms"
+      steps += "[TCP] Connected to $displayTarget in ${tcpMs}ms"
     } else {
-      steps += "[TCP] Unreachable: $targetHost:$targetPort"
+      steps += "[TCP] Unreachable: $displayTarget"
       return@withContext HandshakeDiagnosticResult(
         success = false,
         latencyMs = -1,
-        summary = "Cannot reach $targetHost:$targetPort — check data & config",
+        summary = "Cannot reach $displayTarget — check data & config",
         steps = steps,
       )
     }
 
-    val requiresTls = config.security.equals("TLS", true) || config.security.equals("SSL", true)
+    val requiresTls = resolvedConfig.security.equals("TLS", true) || resolvedConfig.security.equals("SSL", true)
     if (requiresTls) {
-      val (tlsOk, tlsDetail) = probeSniTlsHandshake(targetHost, targetPort, config.sni.ifBlank { effectiveHost }, vpnService)
+      val (tlsOk, tlsDetail) = probeSniTlsHandshake(targetHost, targetPort, resolvedConfig.sni.ifBlank { effectiveHost }, vpnService)
       steps += "[TLS] $tlsDetail"
       if (!tlsOk) {
         return@withContext HandshakeDiagnosticResult(
@@ -248,13 +254,14 @@ object ProtocolProbeEngine {
       }
     }
 
-    if (config.useCustomPayload && config.customPayload.isNotBlank()) {
+    if (resolvedConfig.useCustomPayload && resolvedConfig.customPayload.isNotBlank()) {
       val (payloadOk, payloadReply) = sendHttpPayloadProbe(
         host = targetHost,
         port = targetPort,
         targetHostPort = "$effectiveHost:$effectivePort",
-        template = config.customPayload,
+        template = resolvedConfig.customPayload,
         vpnService = vpnService,
+        enhancedSplit = resolvedConfig.enhancedPayload,
       )
       steps += "[HTTP] Payload response: $payloadReply"
       if (!payloadOk) {
@@ -265,7 +272,7 @@ object ProtocolProbeEngine {
           steps = steps,
         )
       }
-    } else if (config.protocolEngine == ProtocolEngine.SSH.name && !requiresTls && !config.useProxy) {
+    } else if (resolvedConfig.protocolEngine == ProtocolEngine.SSH.name && !requiresTls && !resolvedConfig.useProxy) {
       val banner = readSshBanner(effectiveHost, effectivePort, vpnService)
       steps += "[SSH] $banner"
       if (!banner.startsWith("SSH-", ignoreCase = true)) {
@@ -300,22 +307,64 @@ object ProtocolProbeEngine {
     targetHostPort: String,
     template: String,
     vpnService: VpnService?,
+    enhancedSplit: Boolean = false,
   ): Pair<Boolean, String> {
     var socket: Socket? = null
     return try {
       socket = Socket()
       vpnService?.protect(socket)
       socket.soTimeout = 2500
+      socket.tcpNoDelay = true
       socket.connect(InetSocketAddress(host.trim(), port.coerceIn(1, 65535)), 2500)
-      val formatted = template
-        .replace("[host_port]", targetHostPort)
-        .replace("[host]", targetHostPort.substringBefore(":"))
-        .replace("[port]", targetHostPort.substringAfter(":", "443"))
-        .replace("[crlf]", "\r\n")
-        .replace("[cr]", "\r")
-        .replace("[lf]", "\n")
-      socket.getOutputStream().write(formatted.toByteArray(Charsets.UTF_8))
-      socket.getOutputStream().flush()
+      val trimmedTpl = template.trim()
+      val formatted = if (trimmedTpl.equals("[raw]", ignoreCase = true)) {
+        "CONNECT $targetHostPort HTTP/1.1\r\nHost: $targetHostPort\r\n\r\n"
+      } else {
+        val targetHostOnly = targetHostPort.substringBefore(":")
+        val withRotate = trimmedTpl.replace(Regex("\\[rotate=([^\\]]+)]")) { match ->
+          val rawVal = match.groupValues.getOrNull(1).orEmpty()
+          if (rawVal.contains(";") && !rawVal.startsWith("http", ignoreCase = true)) {
+            rawVal.split(";").map { it.trim() }.firstOrNull { it.isNotBlank() } ?: targetHostOnly
+          } else {
+            targetHostOnly
+          }
+        }
+        withRotate
+          .replace("[method]", "CONNECT")
+          .replace("[host_port]", targetHostPort)
+          .replace("[ssh]", targetHostPort)
+          .replace("[host]", targetHostOnly)
+          .replace("[port]", targetHostPort.substringAfter(":", "443"))
+          .replace("[protocol]", "HTTP/1.1")
+          .replace("[ua]", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/148.0.0.0 Mobile Safari/537.36")
+          .replace("[crlf]", "\r\n")
+          .replace("[lfcr]", "\n\r")
+          .replace("[cr]", "\r")
+          .replace("[lf]", "\n")
+      }
+      val out = socket.getOutputStream()
+      val segments = formatted
+        .replace("[delay_split]", "[split]")
+        .replace("[instant_split]", "[split]")
+        .split("[split]")
+      for (seg in segments) {
+        if (seg.isEmpty()) continue
+        val bytes = seg.toByteArray(Charsets.UTF_8)
+        if (enhancedSplit && bytes.size > 24) {
+          var offset = 0
+          while (offset < bytes.size) {
+            val end = (offset + 24).coerceAtMost(bytes.size)
+            out.write(bytes, offset, end - offset)
+            out.flush()
+            offset = end
+            if (offset < bytes.size) Thread.sleep(25)
+          }
+        } else {
+          out.write(bytes)
+          out.flush()
+        }
+        if (segments.size > 1) Thread.sleep(100)
+      }
       val line = BufferedReader(InputStreamReader(socket.getInputStream())).readLine()
       true to (line ?: "Sent (${formatted.length} bytes)")
     } catch (e: Exception) {
