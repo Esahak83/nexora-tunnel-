@@ -240,8 +240,13 @@ object ProtocolProbeEngine {
       )
     }
 
+    val isChainedV2RayProxy = resolvedConfig.protocolEngine == ProtocolEngine.V2RAY.name &&
+      resolvedConfig.useProxy &&
+      cleanProxyHost.isNotBlank()
     val requiresTls = resolvedConfig.security.equals("TLS", true) || resolvedConfig.security.equals("SSL", true)
-    if (requiresTls) {
+    if (isChainedV2RayProxy && requiresTls) {
+      steps += "[TLS] Chained via HTTP CONNECT proxy — TLS runs after tunnel setup"
+    } else if (requiresTls) {
       val (tlsOk, tlsDetail) = probeSniTlsHandshake(targetHost, targetPort, resolvedConfig.sni.ifBlank { effectiveHost }, vpnService)
       steps += "[TLS] $tlsDetail"
       if (!tlsOk) {

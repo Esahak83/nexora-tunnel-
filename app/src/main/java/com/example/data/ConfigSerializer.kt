@@ -62,6 +62,10 @@ object ConfigSerializer {
       put("useProxy", config.useProxy)
       put("proxyHost", config.proxyHost)
       put("proxyPort", config.proxyPort)
+      put("proxyHeadersJson", config.proxyHeadersJson)
+      put("alpn", config.alpn)
+      put("tlsFingerprint", config.tlsFingerprint)
+      put("allowInsecure", config.allowInsecure)
       put("tunnelOverDns", config.tunnelOverDns)
       put("slowDnsNameserver", config.slowDnsNameserver)
       put("slowDnsPublicKey", config.slowDnsPublicKey)
@@ -84,7 +88,7 @@ object ConfigSerializer {
       port = obj.optInt("port", 443),
       uuid = obj.optString("uuid", ""),
       sshUsername = obj.optString("sshUsername", ""),
-      sshPassword = obj.optString("sshPassword", ""),
+      sshPassword = obj.optString("sshPassword").ifBlank { obj.optString("password", "") },
       sshCompression = obj.optBoolean("sshCompression", false),
       ovpnProfileText = obj.optString("ovpnProfileText", ""),
       ovpnRequiresAuth = obj.optBoolean("ovpnRequiresAuth", false),
@@ -106,6 +110,14 @@ object ConfigSerializer {
       useProxy = obj.optBoolean("useProxy", false),
       proxyHost = obj.optString("proxyHost", ""),
       proxyPort = obj.optInt("proxyPort", 8080),
+      proxyHeadersJson = run {
+        val rawObj = obj.optJSONObject("proxyHeaders")
+        if (rawObj != null) rawObj.toString()
+        else obj.optString("proxyHeadersJson", "")
+      },
+      alpn = obj.optString("alpn", ""),
+      tlsFingerprint = obj.optString("tlsFingerprint", "chrome").ifBlank { "chrome" },
+      allowInsecure = obj.optBoolean("allowInsecure", false),
       tunnelOverDns = obj.optBoolean("tunnelOverDns", false),
       slowDnsNameserver = obj.optString("slowDnsNameserver", ""),
       slowDnsPublicKey = obj.optString("slowDnsPublicKey", ""),
@@ -254,6 +266,10 @@ object ConfigSerializer {
       config.useProxy.toString(),
       config.proxyHost,
       config.proxyPort.toString(),
+      config.proxyHeadersJson,
+      config.alpn,
+      config.tlsFingerprint,
+      config.allowInsecure.toString(),
       config.tunnelOverDns.toString(),
       config.slowDnsNameserver,
       config.slowDnsPublicKey,
@@ -310,14 +326,24 @@ object ConfigSerializer {
       return parseAnyImportedInput(decoded)
     }
 
-    if (text.startsWith("{") || text.startsWith("[")) {
-      return if (text.startsWith("{") && JSONObject(text).has("configs")) {
-        parseRemoteFeed(text).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
-      } else if (text.startsWith("{")) {
-        listOf(jsonToConfig(JSONObject(text), TunnelCategory.MY_CONFIGS.name).copy(category = TunnelCategory.MY_CONFIGS.name))
+    val extractedJson = extractEmbeddedJsonBlock(text)
+    if (extractedJson != null && (extractedJson.startsWith("{") || extractedJson.startsWith("["))) {
+      if (extractedJson.startsWith("{")) {
+        val rootObj = JSONObject(extractedJson)
+        if (rootObj.has("configs")) {
+          return parseRemoteFeed(extractedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
+        }
+        if (isXrayOrNetModJson(rootObj)) {
+          return listOf(parseXrayOrNetModJson(rootObj))
+        }
+        return listOf(jsonToConfig(rootObj, TunnelCategory.MY_CONFIGS.name).copy(category = TunnelCategory.MY_CONFIGS.name))
       } else {
-        parseRemoteFeed(text).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
+        return parseRemoteFeed(extractedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
       }
+    }
+
+    if (text.startsWith("trojan://", ignoreCase = true)) {
+      return listOf(parseTrojanUri(text))
     }
 
     if (text.startsWith("vless://", ignoreCase = true)) {
@@ -332,7 +358,221 @@ object ConfigSerializer {
       return listOf(parseOvpnText(text))
     }
 
-    throw IllegalArgumentException("Unsupported config format. Use nexora://, JSON, vless://, vmess://, or .ovpn")
+    throw IllegalArgumentException("Unsupported config format. Use nexora://, JSON, Xray/NetMod JSON, trojan://, vless://, vmess://, or .ovpn")
+  }
+
+  private fun extractEmbeddedJsonBlock(text: String): String? {
+    val trimmed = text.trim()
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed
+    val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
+    val match = fenceRegex.find(trimmed)
+    val inside = match?.groupValues?.getOrNull(1)?.trim()
+    return inside?.takeIf { it.startsWith("{") || it.startsWith("[") }
+  }
+
+  private fun isXrayOrNetModJson(obj: JSONObject): Boolean {
+    if (obj.has("outbounds")) return true
+    val alpnRaw = obj.optString("Alpn", "").trim()
+    return alpnRaw.startsWith("{") && alpnRaw.contains("\"outbounds\"")
+  }
+
+  private fun parseXrayOrNetModJson(root: JSONObject): TunnelConfig {
+    val xrayObj = if (root.has("outbounds")) {
+      root
+    } else {
+      val nested = root.optString("Alpn", "").trim()
+      JSONObject(nested)
+    }
+    val outbounds = xrayObj.optJSONArray("outbounds")
+      ?: throw IllegalArgumentException("Xray config is missing outbounds")
+
+    val outboundByTag = linkedMapOf<String, JSONObject>()
+    var primaryOutbound: JSONObject? = null
+    for (i in 0 until outbounds.length()) {
+      val ob = outbounds.optJSONObject(i) ?: continue
+      val tag = ob.optString("tag", "")
+      if (tag.isNotBlank()) outboundByTag[tag] = ob
+      val proto = ob.optString("protocol", "").lowercase()
+      if (proto == "trojan" || proto == "vless" || proto == "vmess") {
+        if (tag.equals("proxy", ignoreCase = true) || primaryOutbound == null) {
+          primaryOutbound = ob
+        }
+      }
+    }
+    val proxyOb = primaryOutbound
+      ?: throw IllegalArgumentException("No supported trojan/vless/vmess outbound found in Xray config")
+
+    val proto = proxyOb.optString("protocol", "trojan").uppercase()
+    val settings = proxyOb.optJSONObject("settings") ?: JSONObject()
+    val serverHost: String
+    val serverPort: Int
+    val trojanPass: String
+    val uuidVal: String
+    val flowVal: String
+
+    when (proto) {
+      "TROJAN" -> {
+        val srv = settings.optJSONArray("servers")?.optJSONObject(0) ?: JSONObject()
+        serverHost = srv.optString("address", "").trim()
+        serverPort = srv.optInt("port", 443)
+        trojanPass = srv.optString("password", "")
+        uuidVal = ""
+        flowVal = ""
+      }
+      else -> {
+        val vnext = settings.optJSONArray("vnext")?.optJSONObject(0) ?: JSONObject()
+        val user = vnext.optJSONArray("users")?.optJSONObject(0) ?: JSONObject()
+        serverHost = vnext.optString("address", "").trim()
+        serverPort = vnext.optInt("port", 443)
+        trojanPass = ""
+        uuidVal = user.optString("id", "")
+        flowVal = user.optString("flow", "")
+      }
+    }
+
+    val stream = proxyOb.optJSONObject("streamSettings") ?: JSONObject()
+    val network = stream.optString("network", "tcp").uppercase().ifBlank { "TCP" }
+    val rawSecurity = stream.optString("security", "none").uppercase().ifBlank { "NONE" }
+    val security = if (rawSecurity == "NONE") "None" else rawSecurity
+    val tlsSettings = stream.optJSONObject("tlsSettings") ?: stream.optJSONObject("realitySettings")
+    val sni = tlsSettings?.optString("serverName", "").orEmpty().ifBlank { serverHost }
+    val alpnList = tlsSettings?.optJSONArray("alpn")?.let { arr ->
+      (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotEmpty) }
+    }.orEmpty()
+    val alpn = alpnList.joinToString(",")
+    val fingerprint = tlsSettings?.optString("fingerprint", "chrome").orEmpty().ifBlank { "chrome" }
+    val allowInsecure = tlsSettings?.optBoolean("allowInsecure", false) ?: false
+
+    var useProxy = false
+    var proxyHost = ""
+    var proxyPort = 8080
+    var proxyHeadersJson = ""
+    val chainTag = proxyOb.optJSONObject("proxySettings")?.optString("tag", "").orEmpty()
+    if (chainTag.isNotBlank()) {
+      val chainOb = outboundByTag[chainTag]
+      if (chainOb != null && chainOb.optString("protocol", "").equals("http", ignoreCase = true)) {
+        val chainSettings = chainOb.optJSONObject("settings") ?: JSONObject()
+        val httpSrv = chainSettings.optJSONArray("servers")?.optJSONObject(0)
+        val pHost = httpSrv?.optString("address", "").orEmpty().trim()
+        if (pHost.isNotBlank()) {
+          useProxy = true
+          proxyHost = pHost
+          proxyPort = httpSrv?.optInt("port", 8080) ?: 8080
+          val headersObj = chainSettings.optJSONObject("headers")
+          if (headersObj != null && headersObj.length() > 0) {
+            proxyHeadersJson = headersObj.toString()
+          }
+        }
+      }
+    }
+
+    val remarks = xrayObj.optString("remarks", "").trim()
+    val displayName = remarks.ifBlank {
+      val label = if (proto == "TROJAN") "Trojan" else proto
+      if (useProxy) "$label Proxy ${serverHost.ifBlank { "Server" }}" else "$label ${serverHost.ifBlank { "Server" }}"
+    }
+
+    return TunnelConfig(
+      name = displayName,
+      description = buildString {
+        append("Xray • $proto • $network")
+        if (useProxy) append(" + Proxy")
+      },
+      countryCode = "SG",
+      countryGroup = "MY CONFIGS",
+      category = TunnelCategory.MY_CONFIGS.name,
+      protocolEngine = ProtocolEngine.V2RAY.name,
+      subProtocol = proto,
+      host = serverHost,
+      port = serverPort,
+      uuid = uuidVal,
+      sshPassword = trojanPass,
+      network = network,
+      security = security,
+      sni = sni,
+      flow = flowVal,
+      useSni = security != "None",
+      useProxy = useProxy,
+      proxyHost = proxyHost,
+      proxyPort = proxyPort,
+      proxyHeadersJson = proxyHeadersJson,
+      alpn = alpn,
+      tlsFingerprint = fingerprint,
+      allowInsecure = allowInsecure,
+    )
+  }
+
+  private fun parseTrojanUri(uriText: String): TunnelConfig {
+    val uri = Uri.parse(uriText)
+    val password = Uri.decode(uri.userInfo.orEmpty())
+    val host = uri.host.orEmpty()
+    val port = if (uri.port > 0) uri.port else 443
+    val rawSec = uri.getQueryParameter("security")?.uppercase() ?: "TLS"
+    val security = if (rawSec == "NONE") "None" else rawSec
+    val network = uri.getQueryParameter("type")?.uppercase() ?: "TCP"
+    val sni = uri.getQueryParameter("sni")?.ifBlank { null }
+      ?: uri.getQueryParameter("peer")?.ifBlank { null }
+      ?: host
+    val alpn = uri.getQueryParameter("alpn").orEmpty()
+    val fp = uri.getQueryParameter("fp").orEmpty().ifBlank { "chrome" }
+    val allowInsecureRaw = uri.getQueryParameter("allowInsecure").orEmpty().lowercase()
+    val allowInsecure = allowInsecureRaw == "1" || allowInsecureRaw == "true"
+    val name = uri.fragment?.let { Uri.decode(it) }?.takeIf { it.isNotBlank() }
+      ?: "Trojan ${host.ifBlank { "Server" }}"
+    return TunnelConfig(
+      name = name,
+      description = "Trojan • $network${if (security != "None") " • $security" else ""}",
+      countryCode = "SG",
+      countryGroup = "MY CONFIGS",
+      category = TunnelCategory.MY_CONFIGS.name,
+      protocolEngine = ProtocolEngine.V2RAY.name,
+      subProtocol = "TROJAN",
+      host = host,
+      port = port,
+      sshPassword = password,
+      network = network,
+      security = security,
+      sni = sni,
+      useSni = security != "None",
+      alpn = alpn,
+      tlsFingerprint = fp,
+      allowInsecure = allowInsecure,
+    )
+  }
+
+  fun formatProxyHeadersForEditor(headersJson: String): String {
+    val raw = headersJson.trim()
+    if (raw.isBlank()) return ""
+    return runCatching {
+      val obj = JSONObject(raw)
+      val lines = mutableListOf<String>()
+      val keys = obj.keys()
+      while (keys.hasNext()) {
+        val k = keys.next()
+        lines += "$k: ${obj.optString(k, "")}"
+      }
+      lines.joinToString("\n")
+    }.getOrDefault(raw)
+  }
+
+  fun parseProxyHeadersToJson(editorText: String): String {
+    val raw = editorText.trim()
+    if (raw.isBlank()) return ""
+    if (raw.startsWith("{")) {
+      return runCatching { JSONObject(raw).toString() }.getOrDefault(raw)
+    }
+    val obj = JSONObject()
+    raw.lineSequence().forEach { line ->
+      val idx = line.indexOf(':')
+      if (idx > 0) {
+        val key = line.substring(0, idx).trim()
+        val value = line.substring(idx + 1).trim()
+        if (key.isNotEmpty()) {
+          obj.put(key, value)
+        }
+      }
+    }
+    return if (obj.length() > 0) obj.toString() else ""
   }
 
   private fun parseVlessUri(uriText: String): TunnelConfig {
@@ -340,11 +580,17 @@ object ConfigSerializer {
     val uuid = uri.userInfo ?: ""
     val host = uri.host ?: ""
     val port = if (uri.port > 0) uri.port else 443
-    val security = uri.getQueryParameter("security")?.uppercase() ?: "TLS"
+    val rawSec = uri.getQueryParameter("security")?.uppercase() ?: "TLS"
+    val security = if (rawSec == "NONE") "None" else rawSec
     val network = uri.getQueryParameter("type")?.uppercase() ?: "TCP"
     val sni = uri.getQueryParameter("sni") ?: host
     val flow = uri.getQueryParameter("flow") ?: ""
-    val name = uri.fragment?.takeIf { it.isNotBlank() } ?: "VLESS ${host.ifBlank { "Server" }}"
+    val alpn = uri.getQueryParameter("alpn").orEmpty()
+    val fp = uri.getQueryParameter("fp").orEmpty().ifBlank { "chrome" }
+    val allowInsecureRaw = uri.getQueryParameter("allowInsecure").orEmpty().lowercase()
+    val allowInsecure = allowInsecureRaw == "1" || allowInsecureRaw == "true"
+    val name = uri.fragment?.let { Uri.decode(it) }?.takeIf { it.isNotBlank() }
+      ?: "VLESS ${host.ifBlank { "Server" }}"
     return TunnelConfig(
       name = name,
       description = "Imported VLESS configuration",
@@ -360,6 +606,10 @@ object ConfigSerializer {
       security = security,
       sni = sni,
       flow = flow,
+      useSni = security != "None",
+      alpn = alpn,
+      tlsFingerprint = fp,
+      allowInsecure = allowInsecure,
     )
   }
 
@@ -370,6 +620,8 @@ object ConfigSerializer {
     val host = obj.optString("add", "")
     val port = obj.optString("port", "443").toIntOrNull() ?: 443
     val name = obj.optString("ps", "VMess $host").ifBlank { "VMess ${host.ifBlank { "Server" }}" }
+    val rawSec = obj.optString("tls", "none").ifBlank { "None" }.uppercase()
+    val security = if (rawSec == "NONE") "None" else rawSec
     return TunnelConfig(
       name = name,
       description = "Imported VMess configuration",
@@ -382,8 +634,11 @@ object ConfigSerializer {
       port = port,
       uuid = obj.optString("id", ""),
       network = obj.optString("net", "tcp").uppercase(),
-      security = obj.optString("tls", "none").ifBlank { "None" }.uppercase(),
+      security = security,
       sni = obj.optString("sni", obj.optString("host", "")),
+      useSni = security != "None",
+      alpn = obj.optString("alpn", ""),
+      tlsFingerprint = obj.optString("fp", "chrome").ifBlank { "chrome" },
     )
   }
 

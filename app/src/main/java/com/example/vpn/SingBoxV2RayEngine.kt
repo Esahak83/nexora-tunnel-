@@ -32,10 +32,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Real V2Ray (VLESS / VMess) engine powered by sing-box (`io.nekohasekai.libbox`).
+ * Real V2Ray / Xray (VLESS / VMess / Trojan) engine powered by sing-box (`io.nekohasekai.libbox`).
  * Starts a local SOCKS5 inbound on 127.0.0.1:<socksPort> which is consumed by
  * `hev-socks5-tunnel` attached to Android's TUN interface, and protects all
  * outbound sockets via [VpnService.protect].
+ * Supports chained upstream HTTP CONNECT proxies with custom headers via [HttpConnectProxyRelay].
  */
 class SingBoxV2RayEngine(
   private val context: Context,
@@ -46,6 +47,7 @@ class SingBoxV2RayEngine(
 ) : Closeable {
 
   private var dnsttClient: DnsttSlowDnsClient? = null
+  private var proxyRelay: HttpConnectProxyRelay? = null
   private var commandServer: CommandServer? = null
 
   var socksPort: Int = 0
@@ -57,6 +59,12 @@ class SingBoxV2RayEngine(
 
     val effectiveHost: String
     val effectivePort: Int
+    val rawTargetHost = config.host.trim()
+    val rawTargetPort = config.port.coerceIn(1, 65535)
+    val cleanProxyHost = config.proxyHost.trim().let { raw ->
+      if (raw.equals("[Default]", ignoreCase = true)) rawTargetHost else raw
+    }
+
     if (config.tunnelOverDns) {
       onLog("[V2Ray] Starting DNSTT SlowDNS transport (${config.slowDnsNameserver})...", false)
       val dnstt = DnsttSlowDnsClient(
@@ -70,9 +78,24 @@ class SingBoxV2RayEngine(
       effectivePort = dnstt.startAndHandshake(16_000L)
       effectiveHost = "127.0.0.1"
       onLog("[V2Ray] DNSTT active on 127.0.0.1:$effectivePort", false)
+    } else if (config.useProxy && cleanProxyHost.isNotBlank()) {
+      val relay = HttpConnectProxyRelay(
+        proxyHost = cleanProxyHost,
+        proxyPort = config.proxyPort.coerceIn(1, 65535),
+        targetHost = rawTargetHost,
+        targetPort = rawTargetPort,
+        headersJson = config.proxyHeadersJson,
+        customPayload = config.customPayload,
+        useCustomPayload = config.useCustomPayload,
+        vpnService = vpnService,
+        onLog = onLog,
+      )
+      proxyRelay = relay
+      effectivePort = relay.start()
+      effectiveHost = "127.0.0.1"
     } else {
-      effectiveHost = config.host.trim()
-      effectivePort = config.port.coerceIn(1, 65535)
+      effectiveHost = rawTargetHost
+      effectivePort = rawTargetPort
     }
 
     val freePort = allocateFreeLocalPort()
@@ -134,44 +157,67 @@ class SingBoxV2RayEngine(
     localSocksPort: Int,
     includeTunables: Boolean,
   ): String {
+    val isTrojan = config.subProtocol.equals("TROJAN", ignoreCase = true)
     val isVmess = config.subProtocol.equals("VMESS", ignoreCase = true)
     val outbound = JSONObject().apply {
-      put("type", if (isVmess) "vmess" else "vless")
+      put("type", when {
+        isTrojan -> "trojan"
+        isVmess -> "vmess"
+        else -> "vless"
+      })
       put("tag", "proxy")
       put("server", targetHost)
       put("server_port", targetPort)
-      put("uuid", config.uuid.trim())
-      if (isVmess) {
-        put("security", "auto")
-        put("alter_id", 0)
-      } else if (config.flow.isNotBlank()) {
-        put("flow", config.flow.trim())
+      when {
+        isTrojan -> {
+          put("password", config.sshPassword.trim().ifBlank { config.uuid.trim() })
+        }
+        isVmess -> {
+          put("uuid", config.uuid.trim())
+          put("security", "auto")
+          put("alter_id", 0)
+        }
+        else -> {
+          put("uuid", config.uuid.trim())
+          if (config.flow.isNotBlank()) {
+            put("flow", config.flow.trim())
+          }
+        }
       }
 
       val sec = config.security.trim().uppercase()
       if (sec == "TLS" || sec == "SSL" || sec == "REALITY") {
         val sniHost = config.sni.trim().ifBlank { config.host.trim().ifBlank { targetHost } }
+        val alpnItems = config.alpn.split(',')
+          .map { it.trim() }
+          .filter { it.isNotEmpty() }
+        val fp = config.tlsFingerprint.trim().lowercase()
         put(
           "tls",
           JSONObject().apply {
             put("enabled", true)
             put("server_name", sniHost)
-            put("insecure", false)
-            if (includeTunables && settings.tlsFragmentation) {
+            put("insecure", config.allowInsecure)
+            if (alpnItems.isNotEmpty()) {
+              put("alpn", JSONArray(alpnItems))
+            }
+            if (includeTunables && settings.tlsFragmentation && !config.useProxy) {
               put("fragment", true)
             }
-            put(
-              "utls",
-              JSONObject().apply {
-                put("enabled", true)
-                put("fingerprint", "chrome")
-              },
-            )
+            if (fp.isNotBlank() && fp != "none") {
+              put(
+                "utls",
+                JSONObject().apply {
+                  put("enabled", true)
+                  put("fingerprint", fp)
+                },
+              )
+            }
           },
         )
       }
 
-      if (includeTunables && settings.connectionMux) {
+      if (includeTunables && settings.connectionMux && !isTrojan && !config.useProxy) {
         put(
           "multiplex",
           JSONObject().apply {
@@ -360,6 +406,8 @@ class SingBoxV2RayEngine(
     runCatching { commandServer?.closeService() }
     runCatching { commandServer?.close() }
     commandServer = null
+    runCatching { proxyRelay?.close() }
+    proxyRelay = null
     runCatching { dnsttClient?.close() }
     dnsttClient = null
   }

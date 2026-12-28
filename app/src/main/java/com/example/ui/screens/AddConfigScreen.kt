@@ -179,6 +179,11 @@ fun AddConfigScreen(
   }
   var sni by remember(existingConfig) { mutableStateOf(existingConfig?.sni ?: "") }
   var flow by remember(existingConfig) { mutableStateOf(existingConfig?.flow ?: "") }
+  var alpn by remember(existingConfig) { mutableStateOf(existingConfig?.alpn ?: "") }
+  var tlsFingerprint by remember(existingConfig) {
+    mutableStateOf(existingConfig?.tlsFingerprint?.ifBlank { "chrome" } ?: "chrome")
+  }
+  var allowInsecure by remember(existingConfig) { mutableStateOf(existingConfig?.allowInsecure ?: false) }
 
   var useOfficialServer by remember(existingConfig) {
     mutableStateOf(existingConfig?.useOfficialServer ?: false)
@@ -217,6 +222,9 @@ fun AddConfigScreen(
     mutableStateOf(
       (existingConfig?.proxyPort ?: if (existingConfig?.useOfficialServer == true) 80 else 8080).toString()
     )
+  }
+  var proxyHeadersText by remember(existingConfig) {
+    mutableStateOf(ConfigSerializer.formatProxyHeadersForEditor(existingConfig?.proxyHeadersJson.orEmpty()))
   }
 
   var tunnelOverDns by remember(existingConfig) { mutableStateOf(existingConfig?.tunnelOverDns ?: false) }
@@ -318,12 +326,18 @@ fun AddConfigScreen(
       else -> if (useSslTls) "SSL" else "None"
     }
     val effectiveSubProto = when (selectedEngine) {
-      ProtocolEngine.V2RAY -> if (subProtocol == "VMESS") "VMESS" else "VLESS"
+      ProtocolEngine.V2RAY -> when (subProtocol.uppercase()) {
+        "VMESS" -> "VMESS"
+        "TROJAN" -> "TROJAN"
+        else -> "VLESS"
+      }
       ProtocolEngine.OPENVPN -> "OVPN"
       ProtocolEngine.SSH -> if (tunnelOverDns) "SLOWDNS" else "SSH"
     }
     val autoDescription = when {
       tunnelOverDns -> "${selectedEngine.displayName} • SlowDNS (DNSTT)"
+      selectedEngine == ProtocolEngine.V2RAY && effectiveSubProto == "TROJAN" && useProxy -> "Trojan • TLS + Proxy"
+      selectedEngine == ProtocolEngine.V2RAY && effectiveSubProto == "TROJAN" -> "Trojan • $effectiveNetwork • $effectiveSecurity"
       useSslTls && useCustomPayload -> "${selectedEngine.displayName} • SSL + Payload"
       useSslTls -> "${selectedEngine.displayName} • SSL / SNI"
       useProxy -> "${selectedEngine.displayName} • HTTP Proxy"
@@ -361,6 +375,10 @@ fun AddConfigScreen(
       useProxy = useProxy,
       proxyHost = proxyHost.trim().replace(Regex("\\s+"), ""),
       proxyPort = proxyPortText.toIntOrNull() ?: 8080,
+      proxyHeadersJson = if (useProxy) ConfigSerializer.parseProxyHeadersToJson(proxyHeadersText) else "",
+      alpn = alpn.trim(),
+      tlsFingerprint = tlsFingerprint.trim().ifBlank { "chrome" },
+      allowInsecure = allowInsecure,
       tunnelOverDns = tunnelOverDns,
       slowDnsNameserver = cleanNs,
       slowDnsPublicKey = cleanKey,
@@ -493,7 +511,7 @@ fun AddConfigScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, vless/vmess links, JSON feeds, and .nt / .dark / .nxt / .ovpn files.",
+              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, trojan/vless/vmess links, Xray/NetMod JSON feeds, and .nt / .dark / .nxt / .ovpn files.",
               color = colors.textMuted,
               fontSize = 13.sp,
               lineHeight = 18.sp,
@@ -711,11 +729,16 @@ fun AddConfigScreen(
 
         if (!useOfficialServer) when (selectedEngine) {
           ProtocolEngine.V2RAY -> {
+            val normalizedV2Proto = when (subProtocol.uppercase()) {
+              "VMESS" -> "VMESS"
+              "TROJAN" -> "TROJAN"
+              else -> "VLESS"
+            }
             // QUICK IMPORT (Screenshots 3 & 4)
             SectionLabel(Icons.Filled.Bolt, "QUICK IMPORT")
             Spacer(Modifier.height(4.dp))
             Text(
-              text = "Paste a vmess:// or vless:// link to auto-fill the fields below.",
+              text = "Paste a trojan://, vless://, vmess:// link, or Xray / NetMod JSON to auto-fill the fields below.",
               color = colors.textMuted,
               fontSize = 12.sp,
             )
@@ -732,23 +755,35 @@ fun AddConfigScreen(
                     val clip = clipboard.getText()?.text.orEmpty().trim()
                     if (clip.isBlank()) {
                       onShowToast("Clipboard is empty")
-                    } else if (clip.startsWith("vless://", true) || clip.startsWith("vmess://", true)) {
-                      runCatching {
-                        ConfigSerializer.parseAnyImportedInput(clip).firstOrNull()
-                      }.getOrNull()?.let { parsed ->
-                        configName = parsed.name
-                        subProtocol = parsed.subProtocol
-                        host = parsed.host
-                        portText = parsed.port.toString()
-                        uuid = parsed.uuid
-                        network = parsed.network
-                        security = parsed.security
-                        sni = parsed.sni
-                        flow = parsed.flow
-                        onShowToast("Auto-filled from clipboard")
-                      } ?: onShowToast("Invalid V2Ray link")
                     } else {
-                      onImportRawText(clip)
+                      val directV2Ray = runCatching {
+                        ConfigSerializer.parseAnyImportedInput(clip).firstOrNull()
+                      }.getOrNull()
+                      if (directV2Ray != null && directV2Ray.protocolEngine == ProtocolEngine.V2RAY.name) {
+                        configName = directV2Ray.name
+                        subProtocol = directV2Ray.subProtocol
+                        host = directV2Ray.host
+                        portText = directV2Ray.port.toString()
+                        uuid = directV2Ray.uuid
+                        if (directV2Ray.sshPassword.isNotBlank()) sshPass = directV2Ray.sshPassword
+                        network = directV2Ray.network
+                        security = directV2Ray.security
+                        useSslTls = !directV2Ray.security.equals("None", ignoreCase = true)
+                        sni = directV2Ray.sni
+                        flow = directV2Ray.flow
+                        alpn = directV2Ray.alpn
+                        tlsFingerprint = directV2Ray.tlsFingerprint.ifBlank { "chrome" }
+                        allowInsecure = directV2Ray.allowInsecure
+                        useProxy = directV2Ray.useProxy
+                        proxyHost = directV2Ray.proxyHost
+                        proxyPortText = directV2Ray.proxyPort.toString()
+                        proxyHeadersText = ConfigSerializer.formatProxyHeadersForEditor(directV2Ray.proxyHeadersJson)
+                        onShowToast("Auto-filled ${directV2Ray.subProtocol} from clipboard")
+                      } else if (clip.startsWith("trojan://", true) || clip.startsWith("vless://", true) || clip.startsWith("vmess://", true)) {
+                        onShowToast("Invalid Trojan / V2Ray link")
+                      } else {
+                        onImportRawText(clip)
+                      }
                     }
                   },
                   modifier = Modifier
@@ -778,9 +813,15 @@ fun AddConfigScreen(
               Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Protocol", color = colors.textMuted, fontSize = 12.sp)
                 SimpleDropdownField(
-                  selected = if (subProtocol == "VMESS") "VMESS" else "VLESS",
-                  options = listOf("VLESS", "VMESS"),
-                  onSelect = { subProtocol = it },
+                  selected = normalizedV2Proto,
+                  options = listOf("VLESS", "VMESS", "TROJAN"),
+                  onSelect = { chosen ->
+                    subProtocol = chosen
+                    if (chosen == "TROJAN" && security.equals("None", ignoreCase = true)) {
+                      security = "TLS"
+                      useSslTls = true
+                    }
+                  },
                 )
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -806,17 +847,37 @@ fun AddConfigScreen(
                   }
                 }
 
-                Text("UUID", color = colors.textMuted, fontSize = 12.sp)
-                NexoraField(
-                  value = uuid,
-                  onValueChange = { uuid = it },
-                  placeholder = "xxxxxxxx-xxxx-...",
-                  trailingContent = {
-                    IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
-                      Icon(Icons.Filled.Casino, "Generate UUID", tint = colors.emerald)
-                    }
-                  },
-                )
+                if (normalizedV2Proto == "TROJAN") {
+                  Text("Trojan Password", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(
+                    value = sshPass,
+                    onValueChange = { sshPass = it },
+                    placeholder = "Enter Trojan password",
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    testTag = "trojan_password_input",
+                    trailingContent = {
+                      IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                          imageVector = if (showPassword) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                          contentDescription = if (showPassword) "Hide password" else "Show password",
+                          tint = colors.textMuted,
+                        )
+                      }
+                    },
+                  )
+                } else {
+                  Text("UUID", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(
+                    value = uuid,
+                    onValueChange = { uuid = it },
+                    placeholder = "xxxxxxxx-xxxx-...",
+                    trailingContent = {
+                      IconButton(onClick = { uuid = UUID.randomUUID().toString() }) {
+                        Icon(Icons.Filled.Casino, "Generate UUID", tint = colors.emerald)
+                      }
+                    },
+                  )
+                }
               }
             }
 
@@ -835,7 +896,7 @@ fun AddConfigScreen(
                 Text("Network", color = colors.textMuted, fontSize = 12.sp)
                 SimpleDropdownField(
                   selected = network,
-                  options = listOf("TCP", "WS", "GRPC", "UDP"),
+                  options = listOf("TCP", "WS", "GRPC", "HTTP", "UDP"),
                   onSelect = { network = it },
                 )
 
@@ -843,16 +904,51 @@ fun AddConfigScreen(
                 SimpleDropdownField(
                   selected = security,
                   options = listOf("None", "TLS", "REALITY"),
-                  onSelect = { security = it },
+                  onSelect = {
+                    security = it
+                    useSslTls = !it.equals("None", ignoreCase = true)
+                  },
                 )
 
                 if (!security.equals("None", ignoreCase = true)) {
                   Text("SNI", color = colors.textMuted, fontSize = 12.sp)
                   NexoraField(value = sni, onValueChange = { sni = it }, placeholder = "cdn.example.com")
+
+                  Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("ALPN (optional)", color = colors.textMuted, fontSize = 12.sp)
+                      Spacer(Modifier.height(4.dp))
+                      NexoraField(
+                        value = alpn,
+                        onValueChange = { alpn = it },
+                        placeholder = "h2,http/1.1",
+                        testTag = "v2ray_alpn_input",
+                      )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text("Fingerprint", color = colors.textMuted, fontSize = 12.sp)
+                      Spacer(Modifier.height(4.dp))
+                      SimpleDropdownField(
+                        selected = tlsFingerprint.ifBlank { "chrome" },
+                        options = listOf("chrome", "firefox", "safari", "edge", "randomized", "none"),
+                        onSelect = { tlsFingerprint = it },
+                      )
+                    }
+                  }
+
+                  ToggleFeatureRow(
+                    icon = Icons.Filled.Lock,
+                    title = "Allow Insecure TLS",
+                    subtitle = "Skip TLS certificate verification if needed.",
+                    checked = allowInsecure,
+                    onCheckedChange = { allowInsecure = it },
+                  )
                 }
 
-                Text("Flow (XTLS)", color = colors.textMuted, fontSize = 12.sp)
-                NexoraField(value = flow, onValueChange = { flow = it }, placeholder = "xtls-rprx-vision — or leave empty")
+                if (normalizedV2Proto != "TROJAN") {
+                  Text("Flow (XTLS)", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(value = flow, onValueChange = { flow = it }, placeholder = "xtls-rprx-vision — or leave empty")
+                }
               }
             }
 
@@ -907,6 +1003,15 @@ fun AddConfigScreen(
                     onProxyHostChange = { proxyHost = it },
                     proxyPortText = proxyPortText,
                     onProxyPortChange = { proxyPortText = it },
+                  )
+                  Text("Proxy Headers (optional, one Key: Value per line)", color = colors.textMuted, fontSize = 12.sp)
+                  NexoraField(
+                    value = proxyHeadersText,
+                    onValueChange = { proxyHeadersText = it },
+                    placeholder = "Host: server.com:443\nProxy-Connection: keep-alive\nUser-Agent: [FBAN/InternetOrgApp;...]",
+                    singleLine = false,
+                    minLines = 3,
+                    testTag = "v2ray_proxy_headers_input",
                   )
                 }
               }

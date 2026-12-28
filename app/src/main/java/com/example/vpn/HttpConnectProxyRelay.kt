@@ -1,0 +1,211 @@
+package com.example.vpn
+
+import android.net.VpnService
+import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
+
+/**
+ * Local loopback TCP relay that chains sing-box (Trojan / VLESS / VMess) outbound
+ * connections through an upstream HTTP CONNECT proxy with arbitrary custom headers
+ * (e.g. Host, Proxy-Connection, User-Agent, X-iorg-bsid, X-Iorg-Service-Id), matching
+ * Xray's `proxySettings.tag = "http"` behavior across all libbox versions.
+ */
+class HttpConnectProxyRelay(
+  private val proxyHost: String,
+  private val proxyPort: Int,
+  private val targetHost: String,
+  private val targetPort: Int,
+  private val headersJson: String,
+  private val customPayload: String = "",
+  private val useCustomPayload: Boolean = false,
+  private val vpnService: VpnService? = null,
+  private val onLog: (String, Boolean) -> Unit = { _, _ -> },
+) : Closeable {
+
+  private val running = AtomicBoolean(false)
+  private var serverSocket: ServerSocket? = null
+  private var executor: ExecutorService? = null
+
+  var localPort: Int = 0
+    private set
+
+  @Throws(IOException::class)
+  fun start(): Int {
+    val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+    serverSocket = ss
+    localPort = ss.localPort
+    running.set(true)
+    val pool = Executors.newCachedThreadPool()
+    executor = pool
+
+    pool.execute {
+      while (running.get()) {
+        val client = try {
+          ss.accept()
+        } catch (_: Exception) {
+          break
+        }
+        pool.execute { handleClient(client) }
+      }
+    }
+    onLog("[ProxyRelay] HTTP CONNECT relay ready on 127.0.0.1:$localPort -> $proxyHost:$proxyPort", false)
+    return localPort
+  }
+
+  private fun handleClient(client: Socket) {
+    var upstream: Socket? = null
+    try {
+      client.tcpNoDelay = true
+      val sock = Socket()
+      vpnService?.protect(sock)
+      sock.tcpNoDelay = true
+      sock.soTimeout = 15_000
+      sock.connect(InetSocketAddress(proxyHost.trim(), proxyPort.coerceIn(1, 65535)), 12_000)
+      upstream = sock
+
+      val upOut = sock.getOutputStream()
+      val upIn = BufferedInputStream(sock.getInputStream())
+
+      val requestBytes = buildConnectRequestBytes()
+      upOut.write(requestBytes)
+      upOut.flush()
+
+      val statusLine = readHttpResponseHeaders(upIn)
+      if (!statusLine.contains(" 200") && !statusLine.contains(" 101")) {
+        onLog("[ProxyRelay] Upstream proxy rejected CONNECT: ${statusLine.ifBlank { "no response" }}", true)
+        return
+      }
+      sock.soTimeout = 0
+
+      val clientIn = client.getInputStream()
+      val clientOut = client.getOutputStream()
+
+      val pool = executor ?: return
+      val f1 = pool.submit { pump(clientIn, upOut) }
+      pump(upIn, clientOut)
+      runCatching { f1.get() }
+    } catch (e: Exception) {
+      if (running.get()) {
+        onLog("[ProxyRelay] ${e.message ?: e.javaClass.simpleName}", true)
+      }
+    } finally {
+      runCatching { client.close() }
+      runCatching { upstream?.close() }
+    }
+  }
+
+  private fun buildConnectRequestBytes(): ByteArray {
+    if (useCustomPayload && customPayload.isNotBlank()) {
+      val expanded = customPayload
+        .replace("[host_port]", "$targetHost:$targetPort")
+        .replace("[host]", targetHost)
+        .replace("[port]", targetPort.toString())
+        .replace("[protocol]", "HTTP/1.1")
+        .replace("[crlf]", "\r\n")
+        .replace("[cr]", "\r")
+        .replace("[lf]", "\n")
+        .replace("[ua]", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/148.0.0.0 Mobile Safari/537.36")
+      val finalized = if (expanded.endsWith("\r\n\r\n")) expanded else "$expanded\r\n\r\n"
+      return finalized.toByteArray(Charsets.ISO_8859_1)
+    }
+
+    val headers = linkedMapOf<String, String>()
+    val rawHeaders = headersJson.trim()
+    if (rawHeaders.isNotBlank()) {
+      runCatching {
+        val obj = JSONObject(rawHeaders)
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+          val k = keys.next().trim()
+          if (k.isNotEmpty()) {
+            headers[k] = obj.optString(k, "")
+          }
+        }
+      }.onFailure {
+        rawHeaders.lineSequence().forEach { line ->
+          val idx = line.indexOf(':')
+          if (idx > 0) {
+            val k = line.substring(0, idx).trim()
+            val v = line.substring(idx + 1).trim()
+            if (k.isNotEmpty()) headers[k] = v
+          }
+        }
+      }
+    }
+
+    if (headers.keys.none { it.equals("Host", ignoreCase = true) }) {
+      headers["Host"] = "$targetHost:$targetPort"
+    }
+    if (headers.keys.none { it.equals("Proxy-Connection", ignoreCase = true) }) {
+      headers["Proxy-Connection"] = "keep-alive"
+    }
+
+    val sb = StringBuilder()
+    sb.append("CONNECT ").append(targetHost).append(':').append(targetPort).append(" HTTP/1.1\r\n")
+    headers.forEach { (k, v) ->
+      val cleanK = k.replace("\r", "").replace("\n", "")
+      val cleanV = v.replace("\r", "").replace("\n", "")
+      sb.append(cleanK).append(": ").append(cleanV).append("\r\n")
+    }
+    sb.append("\r\n")
+    return sb.toString().toByteArray(Charsets.ISO_8859_1)
+  }
+
+  private fun readHttpResponseHeaders(input: InputStream): String {
+    val headerBuf = StringBuilder()
+    var prev = 0
+    var state = 0
+    while (headerBuf.length < 8192) {
+      val b = input.read()
+      if (b == -1) break
+      headerBuf.append(b.toChar())
+      if (b == '\n'.code) {
+        if (prev == '\r'.code) {
+          state++
+          if (state >= 2) break
+        } else {
+          state = if (prev == '\n'.code) 2 else 1
+          if (state >= 2) break
+        }
+      } else if (b != '\r'.code) {
+        state = 0
+      }
+      prev = b
+    }
+    return headerBuf.toString().lineSequence().firstOrNull().orEmpty().trim()
+  }
+
+  private fun pump(input: InputStream, output: OutputStream) {
+    val buf = ByteArray(16 * 1024)
+    try {
+      while (running.get()) {
+        val n = input.read(buf)
+        if (n <= 0) break
+        output.write(buf, 0, n)
+        output.flush()
+      }
+    } catch (_: Exception) {
+    } finally {
+      runCatching { output.flush() }
+    }
+  }
+
+  override fun close() {
+    running.set(false)
+    runCatching { serverSocket?.close() }
+    serverSocket = null
+    runCatching { executor?.shutdownNow() }
+    executor = null
+  }
+}

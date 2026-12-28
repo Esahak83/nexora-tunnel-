@@ -72,6 +72,10 @@ private class NexoraSqliteOpenHelper(context: Context) : SQLiteOpenHelper(
         `useProxy` INTEGER NOT NULL,
         `proxyHost` TEXT NOT NULL,
         `proxyPort` INTEGER NOT NULL,
+        `proxyHeadersJson` TEXT NOT NULL DEFAULT '',
+        `alpn` TEXT NOT NULL DEFAULT '',
+        `tlsFingerprint` TEXT NOT NULL DEFAULT 'chrome',
+        `allowInsecure` INTEGER NOT NULL DEFAULT 0,
         `tunnelOverDns` INTEGER NOT NULL,
         `slowDnsNameserver` TEXT NOT NULL,
         `slowDnsPublicKey` TEXT NOT NULL,
@@ -153,11 +157,32 @@ private class NexoraSqliteOpenHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL("ALTER TABLE `$TABLE_CONFIGS` ADD COLUMN `enhancedPayload` INTEGER NOT NULL DEFAULT 0")
       }
     }
+    if (oldVersion < 5) {
+      val cols = HashSet<String>()
+      db.rawQuery("PRAGMA table_info(`$TABLE_CONFIGS`)", null).use { cursor ->
+        val nameIdx = cursor.getColumnIndex("name")
+        while (cursor.moveToNext()) {
+          if (nameIdx >= 0) cols += cursor.getString(nameIdx)
+        }
+      }
+      if ("proxyHeadersJson" !in cols) {
+        db.execSQL("ALTER TABLE `$TABLE_CONFIGS` ADD COLUMN `proxyHeadersJson` TEXT NOT NULL DEFAULT ''")
+      }
+      if ("alpn" !in cols) {
+        db.execSQL("ALTER TABLE `$TABLE_CONFIGS` ADD COLUMN `alpn` TEXT NOT NULL DEFAULT ''")
+      }
+      if ("tlsFingerprint" !in cols) {
+        db.execSQL("ALTER TABLE `$TABLE_CONFIGS` ADD COLUMN `tlsFingerprint` TEXT NOT NULL DEFAULT 'chrome'")
+      }
+      if ("allowInsecure" !in cols) {
+        db.execSQL("ALTER TABLE `$TABLE_CONFIGS` ADD COLUMN `allowInsecure` INTEGER NOT NULL DEFAULT 0")
+      }
+    }
   }
 
   companion object {
     const val DATABASE_NAME = "nexora_tunnel_db"
-    const val DATABASE_VERSION = 4
+    const val DATABASE_VERSION = 5
     const val TABLE_CONFIGS = "tunnel_configs"
     const val TABLE_HISTORY = "connection_history"
   }
@@ -392,6 +417,10 @@ class NexoraDatabase private constructor(context: Context) {
       useProxy = cursor.getInt(cursor.getColumnIndexOrThrow("useProxy")) != 0,
       proxyHost = cursor.getString(cursor.getColumnIndexOrThrow("proxyHost")),
       proxyPort = cursor.getInt(cursor.getColumnIndexOrThrow("proxyPort")),
+      proxyHeadersJson = cursor.getString(cursor.getColumnIndexOrThrow("proxyHeadersJson")),
+      alpn = cursor.getString(cursor.getColumnIndexOrThrow("alpn")),
+      tlsFingerprint = cursor.getString(cursor.getColumnIndexOrThrow("tlsFingerprint")),
+      allowInsecure = cursor.getInt(cursor.getColumnIndexOrThrow("allowInsecure")) != 0,
       tunnelOverDns = cursor.getInt(cursor.getColumnIndexOrThrow("tunnelOverDns")) != 0,
       slowDnsNameserver = cursor.getString(cursor.getColumnIndexOrThrow("slowDnsNameserver")),
       slowDnsPublicKey = cursor.getString(cursor.getColumnIndexOrThrow("slowDnsPublicKey")),
@@ -405,7 +434,7 @@ class NexoraDatabase private constructor(context: Context) {
   }
 
   private fun TunnelConfig.toContentValues(): ContentValues {
-    return ContentValues(39).apply {
+    return ContentValues(43).apply {
       put("id", id)
       put("name", name)
       put("description", description)
@@ -436,6 +465,10 @@ class NexoraDatabase private constructor(context: Context) {
       put("useProxy", if (useProxy) 1 else 0)
       put("proxyHost", proxyHost)
       put("proxyPort", proxyPort)
+      put("proxyHeadersJson", proxyHeadersJson)
+      put("alpn", alpn)
+      put("tlsFingerprint", tlsFingerprint)
+      put("allowInsecure", if (allowInsecure) 1 else 0)
       put("tunnelOverDns", if (tunnelOverDns) 1 else 0)
       put("slowDnsNameserver", slowDnsNameserver)
       put("slowDnsPublicKey", slowDnsPublicKey)

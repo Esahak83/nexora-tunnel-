@@ -54,6 +54,10 @@ data class TunnelConfig(
   val useProxy: Boolean = false,
   val proxyHost: String = "",
   val proxyPort: Int = 8080,
+  val proxyHeadersJson: String = "",
+  val alpn: String = "",
+  val tlsFingerprint: String = "chrome",
+  val allowInsecure: Boolean = false,
   val tunnelOverDns: Boolean = false,
   val slowDnsNameserver: String = "",
   val slowDnsPublicKey: String = "",
@@ -206,10 +210,15 @@ data class TunnelConfig(
     }
     return when (protocolEngine) {
       ProtocolEngine.V2RAY.name -> {
+        val isTrojan = subProtocol.equals("TROJAN", ignoreCase = true)
         when {
-          !tunnelOverDns && host.trim().isBlank() -> "V2Ray Server Address is required"
-          !tunnelOverDns && port !in 1..65535 -> "V2Ray Port must be 1–65535"
-          uuid.trim().length < 8 -> "Valid V2Ray UUID is required"
+          !tunnelOverDns && host.trim().isBlank() ->
+            if (isTrojan) "Trojan Server Address is required" else "V2Ray Server Address is required"
+          !tunnelOverDns && port !in 1..65535 ->
+            if (isTrojan) "Trojan Port must be 1–65535" else "V2Ray Port must be 1–65535"
+          isTrojan && sshPassword.trim().isBlank() && uuid.trim().isBlank() ->
+            "Trojan Password is required"
+          !isTrojan && uuid.trim().length < 8 -> "Valid V2Ray UUID is required"
           else -> null
         }
       }
@@ -271,6 +280,9 @@ data class TunnelConfig(
     } else {
       when {
         useProxy && useCustomPayload -> chips += "Proxy+HTTP"
+        useProxy && (security.equals("TLS", ignoreCase = true) || security.equals("SSL", ignoreCase = true)) ->
+          chips += "${security.uppercase()}+Proxy"
+        useProxy -> chips += "Proxy"
         useCustomPayload -> chips += "Payload"
         security.equals("TLS", ignoreCase = true) || security.equals("SSL", ignoreCase = true) ->
           chips += security.uppercase()
