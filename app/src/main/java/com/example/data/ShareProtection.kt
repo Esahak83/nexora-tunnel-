@@ -185,7 +185,7 @@ object ShareProtectionEngine {
     rawInput: String,
     passwordAttempt: String? = null,
   ): ProtectedImportResult {
-    val trimmed = rawInput.trim()
+    val trimmed = ConfigSerializer.sanitizeImportInput(rawInput)
     if (trimmed.isBlank()) {
       return ProtectedImportResult.Blocked("Input is empty")
     }

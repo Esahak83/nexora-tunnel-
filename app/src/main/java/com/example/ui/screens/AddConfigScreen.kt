@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -135,7 +137,23 @@ fun AddConfigScreen(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
+  fun readClipboardTextReliable(): String {
+    val composeText = runCatching { clipboard.getText()?.text.orEmpty() }.getOrDefault("")
+    if (composeText.isNotBlank()) return composeText
+    return runCatching {
+      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      val clipData = cm?.primaryClip
+      if (clipData != null && clipData.itemCount > 0) {
+        clipData.getItemAt(0).coerceToText(context)?.toString().orEmpty()
+      } else {
+        ""
+      }
+    }.getOrDefault("")
+  }
+
   var isManualTab by remember(existingConfig) { mutableStateOf(existingConfig != null) }
+  var pasteImportText by remember { mutableStateOf("") }
+  var pasteImportError by remember { mutableStateOf<String?>(null) }
   var selectedEngine by remember(existingConfig) {
     mutableStateOf(
       ProtocolEngine.entries.firstOrNull { it.name == existingConfig?.protocolEngine } ?: ProtocolEngine.SSH
@@ -511,7 +529,7 @@ fun AddConfigScreen(
               modifier = Modifier.size(18.dp),
             )
             Text(
-              text = "Copy a config anywhere — then tap Import from Clipboard. Supports nexora:// shares, trojan/vless/vmess links, Xray/NetMod JSON feeds, and .nt / .dark / .nxt / .ovpn files.",
+              text = "Copy a config anywhere — tap Import from Clipboard, paste JSON/link below, or pick a file. Supports nexora://, trojan://, vless://, vmess://, Xray/NetMod JSON, and .nt / .dark / .json / .ovpn files.",
               color = colors.textMuted,
               fontSize = 13.sp,
               lineHeight = 18.sp,
@@ -523,8 +541,14 @@ fun AddConfigScreen(
 
         Button(
           onClick = {
-            val clip = clipboard.getText()?.text.orEmpty()
-            if (clip.isBlank()) onShowToast("Clipboard is empty") else onImportRawText(clip)
+            val clip = readClipboardTextReliable()
+            if (clip.isBlank()) {
+              pasteImportError = "Clipboard is empty"
+              onShowToast("Clipboard is empty")
+            } else {
+              pasteImportError = null
+              onImportRawText(clip)
+            }
           },
           modifier = Modifier
             .fillMaxWidth()
@@ -552,7 +576,92 @@ fun AddConfigScreen(
         ) {
           Icon(Icons.Filled.FolderOpen, null, modifier = Modifier.size(18.dp))
           Spacer(Modifier.width(8.dp))
-          Text("Pick .nt / .dark / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+          Text("Pick .nt / .dark / .json / .ovpn file", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(16.dp),
+          color = colors.card,
+          border = BorderStroke(1.dp, if (pasteImportError != null) colors.crimson.copy(alpha = 0.7f) else colors.cardBorder),
+        ) {
+          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              text = "Or paste JSON / Link directly",
+              color = colors.textPrimary,
+              fontWeight = FontWeight.SemiBold,
+              fontSize = 13.sp,
+            )
+            OutlinedTextField(
+              value = pasteImportText,
+              onValueChange = {
+                pasteImportText = it
+                pasteImportError = null
+              },
+              placeholder = {
+                Text(
+                  text = "Paste NetMod JSON, Xray JSON, trojan://, vless://, vmess://, or nexora:// here",
+                  color = colors.textMuted,
+                  fontSize = 12.sp,
+                )
+              },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(130.dp)
+                .testTag("paste_import_input"),
+              shape = RoundedCornerShape(12.dp),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.emerald,
+                unfocusedBorderColor = colors.cardBorder,
+                focusedContainerColor = colors.canvas,
+                unfocusedContainerColor = colors.canvas,
+                focusedTextColor = colors.textPrimary,
+                unfocusedTextColor = colors.textPrimary,
+                cursorColor = colors.emerald,
+              ),
+              textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp),
+            )
+            if (!pasteImportError.isNullOrBlank()) {
+              Text(
+                text = pasteImportError.orEmpty(),
+                color = colors.crimson,
+                fontSize = 12.sp,
+              )
+            }
+            Button(
+              onClick = {
+                val raw = pasteImportText
+                if (raw.isBlank()) {
+                  pasteImportError = "Please paste a config JSON or link first"
+                } else {
+                  val preview = runCatching { ConfigSerializer.parseAnyImportedInput(raw) }
+                  if (preview.isSuccess && !preview.getOrNull().isNullOrEmpty()) {
+                    pasteImportError = null
+                    onImportRawText(raw)
+                  } else if (raw.contains("NEXORA", ignoreCase = true) || raw.trim().startsWith("nxt://", true)) {
+                    pasteImportError = null
+                    onImportRawText(raw)
+                  } else {
+                    val msg = preview.exceptionOrNull()?.localizedMessage ?: "Failed to parse pasted configuration"
+                    pasteImportError = msg
+                    onShowToast(msg)
+                  }
+                }
+              },
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("import_pasted_button"),
+              shape = RoundedCornerShape(12.dp),
+              colors = ButtonDefaults.buttonColors(containerColor = colors.emerald, contentColor = Color(0xFF041209)),
+            ) {
+              Icon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(8.dp))
+              Text("Import Pasted Config", fontWeight = FontWeight.Bold)
+            }
+          }
         }
       } else {
         // Use an official server toggle card
@@ -752,13 +861,14 @@ fun AddConfigScreen(
               Box(modifier = Modifier.padding(12.dp)) {
                 Button(
                   onClick = {
-                    val clip = clipboard.getText()?.text.orEmpty().trim()
+                    val clip = readClipboardTextReliable().trim()
                     if (clip.isBlank()) {
                       onShowToast("Clipboard is empty")
                     } else {
-                      val directV2Ray = runCatching {
-                        ConfigSerializer.parseAnyImportedInput(clip).firstOrNull()
-                      }.getOrNull()
+                      val parsedAttempt = runCatching {
+                        ConfigSerializer.parseAnyImportedInput(clip)
+                      }
+                      val directV2Ray = parsedAttempt.getOrNull()?.firstOrNull()
                       if (directV2Ray != null && directV2Ray.protocolEngine == ProtocolEngine.V2RAY.name) {
                         configName = directV2Ray.name
                         subProtocol = directV2Ray.subProtocol
@@ -779,8 +889,13 @@ fun AddConfigScreen(
                         proxyPortText = directV2Ray.proxyPort.toString()
                         proxyHeadersText = ConfigSerializer.formatProxyHeadersForEditor(directV2Ray.proxyHeadersJson)
                         onShowToast("Auto-filled ${directV2Ray.subProtocol} from clipboard")
-                      } else if (clip.startsWith("trojan://", true) || clip.startsWith("vless://", true) || clip.startsWith("vmess://", true)) {
-                        onShowToast("Invalid Trojan / V2Ray link")
+                      } else if (parsedAttempt.isFailure) {
+                        val err = parsedAttempt.exceptionOrNull()?.localizedMessage ?: "Invalid JSON / V2Ray config"
+                        if (clip.contains("NEXORA", ignoreCase = true) || clip.startsWith("nxt://", true)) {
+                          onImportRawText(clip)
+                        } else {
+                          onShowToast(err)
+                        }
                       } else {
                         onImportRawText(clip)
                       }

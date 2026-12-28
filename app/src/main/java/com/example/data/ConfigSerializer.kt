@@ -313,8 +313,19 @@ object ConfigSerializer {
     )
   }
 
+  fun sanitizeImportInput(raw: String): String {
+    return raw
+      .replace("\uFEFF", "")
+      .replace("\u200B", "")
+      .replace("\u200C", "")
+      .replace("\u200D", "")
+      .replace("\u2060", "")
+      .replace('\u00A0', ' ')
+      .trim()
+  }
+
   fun parseAnyImportedInput(input: String): List<TunnelConfig> {
-    val text = input.trim()
+    val text = sanitizeImportInput(input)
     if (text.isBlank()) return emptyList()
 
     if (text.startsWith("nexora://", ignoreCase = true)) {
@@ -326,20 +337,48 @@ object ConfigSerializer {
       return parseAnyImportedInput(decoded)
     }
 
-    val extractedJson = extractEmbeddedJsonBlock(text)
-    if (extractedJson != null && (extractedJson.startsWith("{") || extractedJson.startsWith("["))) {
-      if (extractedJson.startsWith("{")) {
-        val rootObj = JSONObject(extractedJson)
-        if (rootObj.has("configs")) {
-          return parseRemoteFeed(extractedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
+    val jsonBlocks = extractTopLevelJsonBlocks(text)
+    if (jsonBlocks.isNotEmpty()) {
+      val parsedAll = mutableListOf<TunnelConfig>()
+      val seenSignatures = mutableSetOf<String>()
+      var lastError: Exception? = null
+      for (block in jsonBlocks) {
+        val normalizedJson = block
+          .replace('\u201C', '"')
+          .replace('\u201D', '"')
+        try {
+          val configs = if (normalizedJson.startsWith("{")) {
+            val rootObj = JSONObject(normalizedJson)
+            when {
+              rootObj.has("configs") ->
+                parseRemoteFeed(normalizedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
+              isXrayOrNetModJson(rootObj) ->
+                listOf(parseXrayOrNetModJson(rootObj))
+              else -> {
+                val generic = jsonToConfig(rootObj, TunnelCategory.MY_CONFIGS.name)
+                if (generic.host.isBlank() && generic.slowDnsNameserver.isBlank() && generic.ovpnProfileText.isBlank()) {
+                  throw IllegalArgumentException("Unrecognized JSON config: missing server host or Xray outbounds")
+                }
+                listOf(generic.copy(category = TunnelCategory.MY_CONFIGS.name))
+              }
+            }
+          } else {
+            parseRemoteFeed(normalizedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
+          }
+          for (cfg in configs) {
+            val sig = syncSignature(cfg.copy(id = ""))
+            if (seenSignatures.add(sig)) {
+              parsedAll += cfg
+            }
+          }
+        } catch (err: Exception) {
+          lastError = err
         }
-        if (isXrayOrNetModJson(rootObj)) {
-          return listOf(parseXrayOrNetModJson(rootObj))
-        }
-        return listOf(jsonToConfig(rootObj, TunnelCategory.MY_CONFIGS.name).copy(category = TunnelCategory.MY_CONFIGS.name))
-      } else {
-        return parseRemoteFeed(extractedJson).configs.map { it.copy(category = TunnelCategory.MY_CONFIGS.name) }
       }
+      if (parsedAll.isNotEmpty()) return parsedAll
+      throw IllegalArgumentException(
+        "Invalid JSON format: ${lastError?.localizedMessage ?: "syntax error"}",
+      )
     }
 
     if (text.startsWith("trojan://", ignoreCase = true)) {
@@ -361,28 +400,95 @@ object ConfigSerializer {
     throw IllegalArgumentException("Unsupported config format. Use nexora://, JSON, Xray/NetMod JSON, trojan://, vless://, vmess://, or .ovpn")
   }
 
-  private fun extractEmbeddedJsonBlock(text: String): String? {
-    val trimmed = text.trim()
-    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed
+  private fun extractTopLevelJsonBlocks(text: String): List<String> {
+    val trimmed = sanitizeImportInput(text)
+    if (trimmed.startsWith("[")) return listOf(trimmed)
+
     val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
     val match = fenceRegex.find(trimmed)
-    val inside = match?.groupValues?.getOrNull(1)?.trim()
-    return inside?.takeIf { it.startsWith("{") || it.startsWith("[") }
+    val candidate = match?.groupValues?.getOrNull(1)?.let(::sanitizeImportInput) ?: trimmed
+    if (candidate.startsWith("[")) return listOf(candidate)
+
+    val blocks = mutableListOf<String>()
+    var i = 0
+    while (i < candidate.length) {
+      val startIdx = candidate.indexOf('{', i)
+      if (startIdx < 0) break
+      var depth = 0
+      var inString = false
+      var escaped = false
+      var endIdx = -1
+      for (j in startIdx until candidate.length) {
+        val ch = candidate[j]
+        if (escaped) {
+          escaped = false
+          continue
+        }
+        if (inString) {
+          if (ch == '\\') escaped = true
+          else if (ch == '"') inString = false
+          continue
+        }
+        when (ch) {
+          '"' -> inString = true
+          '{' -> depth++
+          '}' -> {
+            depth--
+            if (depth == 0) {
+              endIdx = j
+              break
+            }
+          }
+        }
+      }
+      if (endIdx > startIdx) {
+        blocks += candidate.substring(startIdx, endIdx + 1)
+        i = endIdx + 1
+      } else {
+        // Unclosed JSON object: pass remainder so the caller reports a clear syntax error.
+        blocks += candidate.substring(startIdx)
+        break
+      }
+    }
+    return blocks
+  }
+
+  private fun findNestedXrayObject(root: JSONObject): JSONObject? {
+    if (root.has("outbounds")) return root
+    val candidateKeys = listOf("Alpn", "alpn", "xray", "Xray", "config", "Config")
+    val keyIterator = root.keys()
+    val actualKeys = mutableListOf<String>()
+    while (keyIterator.hasNext()) actualKeys += keyIterator.next()
+
+    val orderedKeys = candidateKeys.filter { it in actualKeys } +
+      actualKeys.filter { it !in candidateKeys }
+
+    for (key in orderedKeys) {
+      val value = root.opt(key) ?: continue
+      when (value) {
+        is JSONObject -> if (value.has("outbounds")) return value
+        is String -> {
+          val raw = sanitizeImportInput(value)
+          if (raw.startsWith("{") && raw.contains("outbounds", ignoreCase = true)) {
+            val parsed = runCatching { JSONObject(raw) }.getOrNull()
+              ?: runCatching {
+                JSONObject(raw.replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n"))
+              }.getOrNull()
+            if (parsed != null && parsed.has("outbounds")) return parsed
+          }
+        }
+      }
+    }
+    return null
   }
 
   private fun isXrayOrNetModJson(obj: JSONObject): Boolean {
-    if (obj.has("outbounds")) return true
-    val alpnRaw = obj.optString("Alpn", "").trim()
-    return alpnRaw.startsWith("{") && alpnRaw.contains("\"outbounds\"")
+    return findNestedXrayObject(obj) != null
   }
 
   private fun parseXrayOrNetModJson(root: JSONObject): TunnelConfig {
-    val xrayObj = if (root.has("outbounds")) {
-      root
-    } else {
-      val nested = root.optString("Alpn", "").trim()
-      JSONObject(nested)
-    }
+    val xrayObj = findNestedXrayObject(root)
+      ?: throw IllegalArgumentException("Xray/NetMod config is missing outbounds")
     val outbounds = xrayObj.optJSONArray("outbounds")
       ?: throw IllegalArgumentException("Xray config is missing outbounds")
 
@@ -390,8 +496,8 @@ object ConfigSerializer {
     var primaryOutbound: JSONObject? = null
     for (i in 0 until outbounds.length()) {
       val ob = outbounds.optJSONObject(i) ?: continue
-      val tag = ob.optString("tag", "")
-      if (tag.isNotBlank()) outboundByTag[tag] = ob
+      val tag = ob.optString("tag", "").trim()
+      if (tag.isNotBlank()) outboundByTag[tag.lowercase()] = ob
       val proto = ob.optString("protocol", "").lowercase()
       if (proto == "trojan" || proto == "vless" || proto == "vmess") {
         if (tag.equals("proxy", ignoreCase = true) || primaryOutbound == null) {
@@ -430,16 +536,23 @@ object ConfigSerializer {
       }
     }
 
+    if (serverHost.isBlank()) {
+      throw IllegalArgumentException("Xray $proto server address is missing")
+    }
+
     val stream = proxyOb.optJSONObject("streamSettings") ?: JSONObject()
     val network = stream.optString("network", "tcp").uppercase().ifBlank { "TCP" }
     val rawSecurity = stream.optString("security", "none").uppercase().ifBlank { "NONE" }
     val security = if (rawSecurity == "NONE") "None" else rawSecurity
     val tlsSettings = stream.optJSONObject("tlsSettings") ?: stream.optJSONObject("realitySettings")
     val sni = tlsSettings?.optString("serverName", "").orEmpty().ifBlank { serverHost }
-    val alpnList = tlsSettings?.optJSONArray("alpn")?.let { arr ->
-      (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotEmpty) }
-    }.orEmpty()
-    val alpn = alpnList.joinToString(",")
+    val alpn = when (val rawAlpn = tlsSettings?.opt("alpn")) {
+      is JSONArray -> (0 until rawAlpn.length())
+        .mapNotNull { rawAlpn.optString(it).trim().takeIf(String::isNotEmpty) }
+        .joinToString(",")
+      is String -> rawAlpn.trim()
+      else -> ""
+    }
     val fingerprint = tlsSettings?.optString("fingerprint", "chrome").orEmpty().ifBlank { "chrome" }
     val allowInsecure = tlsSettings?.optBoolean("allowInsecure", false) ?: false
 
@@ -447,9 +560,9 @@ object ConfigSerializer {
     var proxyHost = ""
     var proxyPort = 8080
     var proxyHeadersJson = ""
-    val chainTag = proxyOb.optJSONObject("proxySettings")?.optString("tag", "").orEmpty()
+    val chainTag = proxyOb.optJSONObject("proxySettings")?.optString("tag", "").orEmpty().trim()
     if (chainTag.isNotBlank()) {
-      val chainOb = outboundByTag[chainTag]
+      val chainOb = outboundByTag[chainTag.lowercase()]
       if (chainOb != null && chainOb.optString("protocol", "").equals("http", ignoreCase = true)) {
         val chainSettings = chainOb.optJSONObject("settings") ?: JSONObject()
         val httpSrv = chainSettings.optJSONArray("servers")?.optJSONObject(0)
@@ -467,6 +580,8 @@ object ConfigSerializer {
     }
 
     val remarks = xrayObj.optString("remarks", "").trim()
+      .ifBlank { root.optString("remarks", "").trim() }
+      .ifBlank { root.optString("name", "").trim() }
     val displayName = remarks.ifBlank {
       val label = if (proto == "TROJAN") "Trojan" else proto
       if (useProxy) "$label Proxy ${serverHost.ifBlank { "Server" }}" else "$label ${serverHost.ifBlank { "Server" }}"
