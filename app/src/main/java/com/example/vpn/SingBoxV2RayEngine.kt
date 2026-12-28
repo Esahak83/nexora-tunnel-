@@ -99,18 +99,26 @@ class SingBoxV2RayEngine(
     }
 
     val freePort = allocateFreeLocalPort()
-    val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true)
+    val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true, includeSniffAndQuicBlock = true)
     val configJson = try {
       Libbox.checkConfig(tunedJson)
       tunedJson
-    } catch (_: Exception) {
-      val baseJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false)
+    } catch (e1: Exception) {
+      onLog("[sing-box] Tuned config fallback: ${e1.message}", false)
+      val baseSniffJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = true)
       try {
-        Libbox.checkConfig(baseJson)
-        baseJson
-      } catch (e: Exception) {
-        close()
-        throw IOException("Invalid V2Ray config: ${e.message}", e)
+        Libbox.checkConfig(baseSniffJson)
+        baseSniffJson
+      } catch (e2: Exception) {
+        onLog("[sing-box] Base sniff config fallback: ${e2.message}", false)
+        val minimalJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = false)
+        try {
+          Libbox.checkConfig(minimalJson)
+          minimalJson
+        } catch (e3: Exception) {
+          close()
+          throw IOException("Invalid V2Ray config: ${e3.message}", e3)
+        }
       }
     }
 
@@ -156,6 +164,7 @@ class SingBoxV2RayEngine(
     targetPort: Int,
     localSocksPort: Int,
     includeTunables: Boolean,
+    includeSniffAndQuicBlock: Boolean,
   ): String {
     val isTrojan = config.subProtocol.equals("TROJAN", ignoreCase = true)
     val isVmess = config.subProtocol.equals("VMESS", ignoreCase = true)
@@ -295,6 +304,10 @@ class SingBoxV2RayEngine(
               },
             ),
           )
+          put("final", "dns-remote")
+          if (includeTunables) {
+            put("strategy", "ipv4_only")
+          }
         },
       )
       put(
@@ -305,6 +318,10 @@ class SingBoxV2RayEngine(
             put("tag", "socks-in")
             put("listen", "127.0.0.1")
             put("listen_port", localSocksPort)
+            if (includeSniffAndQuicBlock) {
+              put("sniff", true)
+              put("sniff_override_destination", false)
+            }
           },
         ),
       )
@@ -339,6 +356,22 @@ class SingBoxV2RayEngine(
             put("outbound", "dns-out")
           },
         )
+        put(
+          JSONObject().apply {
+            put("port", JSONArray().put(53))
+            put("outbound", "dns-out")
+          },
+        )
+        if (includeSniffAndQuicBlock && (isTrojan || config.useProxy)) {
+          // Force YouTube/Chrome/Meta apps off stalling HTTP/3 QUIC (UDP:443) onto fast TCP HTTPS.
+          put(
+            JSONObject().apply {
+              put("network", "udp")
+              put("port", JSONArray().put(443))
+              put("outbound", "block")
+            },
+          )
+        }
         val sanitized = settings.routeRules
           .map { it.copy(match = it.match.trim()) }
           .filter {

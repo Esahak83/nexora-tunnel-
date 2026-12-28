@@ -12,6 +12,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
@@ -34,6 +35,7 @@ class HttpConnectProxyRelay(
 ) : Closeable {
 
   private val running = AtomicBoolean(false)
+  private val loggedFirstSuccess = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
   private var executor: ExecutorService? = null
 
@@ -42,7 +44,7 @@ class HttpConnectProxyRelay(
 
   @Throws(IOException::class)
   fun start(): Int {
-    val ss = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+    val ss = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
     serverSocket = ss
     localPort = ss.localPort
     running.set(true)
@@ -59,7 +61,7 @@ class HttpConnectProxyRelay(
         pool.execute { handleClient(client) }
       }
     }
-    onLog("[ProxyRelay] HTTP CONNECT relay ready on 127.0.0.1:$localPort -> $proxyHost:$proxyPort", false)
+    onLog("[ProxyRelay] Ready on 127.0.0.1:$localPort -> proxy $proxyHost:$proxyPort -> $targetHost:$targetPort", false)
     return localPort
   }
 
@@ -75,7 +77,7 @@ class HttpConnectProxyRelay(
       upstream = sock
 
       val upOut = sock.getOutputStream()
-      val upIn = BufferedInputStream(sock.getInputStream())
+      val upIn = BufferedInputStream(sock.getInputStream(), 16 * 1024)
 
       val requestBytes = buildConnectRequestBytes()
       upOut.write(requestBytes)
@@ -83,18 +85,30 @@ class HttpConnectProxyRelay(
 
       val statusLine = readHttpResponseHeaders(upIn)
       if (!statusLine.contains(" 200") && !statusLine.contains(" 101")) {
-        onLog("[ProxyRelay] Upstream proxy rejected CONNECT: ${statusLine.ifBlank { "no response" }}", true)
+        onLog("[ProxyRelay] Proxy rejected CONNECT: ${statusLine.ifBlank { "no response" }}", true)
         return
+      }
+      if (loggedFirstSuccess.compareAndSet(false, true)) {
+        onLog("[ProxyRelay] CONNECT accepted ($statusLine)", false)
       }
       sock.soTimeout = 0
 
       val clientIn = client.getInputStream()
       val clientOut = client.getOutputStream()
-
       val pool = executor ?: return
-      val f1 = pool.submit { pump(clientIn, upOut) }
+
+      val upstreamDone = pool.submit {
+        pump(clientIn, upOut)
+        runCatching { sock.shutdownOutput() }
+      }
       pump(upIn, clientOut)
-      runCatching { f1.get() }
+      runCatching { client.shutdownOutput() }
+
+      // Avoid hanging indefinitely on half-closed sockets once server stream ends.
+      runCatching { upstreamDone.get(3, TimeUnit.SECONDS) }
+      if (!upstreamDone.isDone) {
+        upstreamDone.cancel(true)
+      }
     } catch (e: Exception) {
       if (running.get()) {
         onLog("[ProxyRelay] ${e.message ?: e.javaClass.simpleName}", true)
@@ -164,24 +178,15 @@ class HttpConnectProxyRelay(
 
   private fun readHttpResponseHeaders(input: InputStream): String {
     val headerBuf = StringBuilder()
-    var prev = 0
-    var state = 0
+    var tail = 0
     while (headerBuf.length < 8192) {
       val b = input.read()
       if (b == -1) break
       headerBuf.append(b.toChar())
-      if (b == '\n'.code) {
-        if (prev == '\r'.code) {
-          state++
-          if (state >= 2) break
-        } else {
-          state = if (prev == '\n'.code) 2 else 1
-          if (state >= 2) break
-        }
-      } else if (b != '\r'.code) {
-        state = 0
+      tail = (tail shl 8) or (b and 0xFF)
+      if ((tail and 0xFFFFFFFF.toInt()) == 0x0D0A0D0A || (tail and 0xFFFF) == 0x0A0A) {
+        break
       }
-      prev = b
     }
     return headerBuf.toString().lineSequence().firstOrNull().orEmpty().trim()
   }
@@ -189,7 +194,7 @@ class HttpConnectProxyRelay(
   private fun pump(input: InputStream, output: OutputStream) {
     val buf = ByteArray(16 * 1024)
     try {
-      while (running.get()) {
+      while (running.get() && !Thread.currentThread().isInterrupted) {
         val n = input.read(buf)
         if (n <= 0) break
         output.write(buf, 0, n)
