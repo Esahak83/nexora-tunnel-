@@ -27,6 +27,7 @@ class HttpConnectProxyRelay(
   private val proxyPort: Int,
   private val targetHost: String,
   private val targetPort: Int,
+  private val sniHost: String = targetHost,
   private val headersJson: String,
   private val customPayload: String = "",
   private val useCustomPayload: Boolean = false,
@@ -35,6 +36,7 @@ class HttpConnectProxyRelay(
 ) : Closeable {
 
   private val running = AtomicBoolean(false)
+  private val loggedFirstRequest = AtomicBoolean(false)
   private val loggedFirstSuccess = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
   private var executor: ExecutorService? = null
@@ -79,12 +81,32 @@ class HttpConnectProxyRelay(
       val upOut = sock.getOutputStream()
       val upIn = BufferedInputStream(sock.getInputStream(), 16 * 1024)
 
-      val requestBytes = buildConnectRequestBytes()
-      upOut.write(requestBytes)
-      upOut.flush()
+      val payloadSegments = buildConnectRequestSegments()
+      if (loggedFirstRequest.compareAndSet(false, true)) {
+        val preview = payloadSegments.firstOrNull()
+          ?.let { String(it, Charsets.ISO_8859_1) }
+          ?.lineSequence()
+          ?.firstOrNull()
+          .orEmpty()
+          .trim()
+        onLog("[ProxyRelay] Sending: $preview (${if (useCustomPayload && customPayload.isNotBlank()) "custom payload" else "CONNECT headers"})", false)
+      }
+      payloadSegments.forEachIndexed { idx, seg ->
+        if (idx > 0) {
+          try {
+            Thread.sleep(60L)
+          } catch (_: InterruptedException) {
+            return
+          }
+        }
+        if (seg.isNotEmpty()) {
+          upOut.write(seg)
+          upOut.flush()
+        }
+      }
 
       val statusLine = readHttpResponseHeaders(upIn)
-      if (!statusLine.contains(" 200") && !statusLine.contains(" 101")) {
+      if (!CONNECT_OK_REGEX.containsMatchIn(statusLine)) {
         onLog("[ProxyRelay] Proxy rejected CONNECT: ${statusLine.ifBlank { "no response" }}", true)
         return
       }
@@ -119,19 +141,25 @@ class HttpConnectProxyRelay(
     }
   }
 
-  private fun buildConnectRequestBytes(): ByteArray {
-    if (useCustomPayload && customPayload.isNotBlank()) {
-      val expanded = customPayload
-        .replace("[host_port]", "$targetHost:$targetPort")
-        .replace("[host]", targetHost)
-        .replace("[port]", targetPort.toString())
-        .replace("[protocol]", "HTTP/1.1")
-        .replace("[crlf]", "\r\n")
-        .replace("[cr]", "\r")
-        .replace("[lf]", "\n")
-        .replace("[ua]", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/148.0.0.0 Mobile Safari/537.36")
-      val finalized = if (expanded.endsWith("\r\n\r\n")) expanded else "$expanded\r\n\r\n"
-      return finalized.toByteArray(Charsets.ISO_8859_1)
+  private fun buildConnectRequestSegments(): List<ByteArray> {
+    val rawPayloadCandidate = when {
+      useCustomPayload && customPayload.isNotBlank() -> customPayload
+      headersJson.trim().startsWith("CONNECT ", ignoreCase = true) -> headersJson
+      else -> null
+    }
+    if (rawPayloadCandidate != null) {
+      val expanded = expandPayloadPlaceholders(rawPayloadCandidate)
+      val splitParts = SPLIT_TAG_REGEX.split(expanded)
+      val normalizedSegments = splitParts.mapIndexed { idx, part ->
+        val crlf = normalizeHttpCrlf(part)
+        if (idx == splitParts.lastIndex) {
+          val trimmedTail = crlf.trimEnd('\r', '\n')
+          "$trimmedTail\r\n\r\n"
+        } else {
+          crlf
+        }
+      }.filter { it.isNotEmpty() }
+      return normalizedSegments.map { it.toByteArray(Charsets.ISO_8859_1) }
     }
 
     val headers = linkedMapOf<String, String>()
@@ -173,7 +201,29 @@ class HttpConnectProxyRelay(
       sb.append(cleanK).append(": ").append(cleanV).append("\r\n")
     }
     sb.append("\r\n")
-    return sb.toString().toByteArray(Charsets.ISO_8859_1)
+    return listOf(sb.toString().toByteArray(Charsets.ISO_8859_1))
+  }
+
+  private fun expandPayloadPlaceholders(raw: String): String {
+    val safeSni = sniHost.trim().ifBlank { targetHost }
+    return raw
+      .replace("[host_port]", "$targetHost:$targetPort", ignoreCase = true)
+      .replace("[host]", targetHost, ignoreCase = true)
+      .replace("[port]", targetPort.toString(), ignoreCase = true)
+      .replace("[sni]", safeSni, ignoreCase = true)
+      .replace("[method]", "CONNECT", ignoreCase = true)
+      .replace("[protocol]", "HTTP/1.1", ignoreCase = true)
+      .replace("[crlf]", "\r\n", ignoreCase = true)
+      .replace("[cr]", "\r", ignoreCase = true)
+      .replace("[lf]", "\n", ignoreCase = true)
+      .replace("[ua]", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/148.0.0.0 Mobile Safari/537.36", ignoreCase = true)
+  }
+
+  private fun normalizeHttpCrlf(text: String): String {
+    return text
+      .replace("\r\n", "\n")
+      .replace("\r", "\n")
+      .replace("\n", "\r\n")
   }
 
   private fun readHttpResponseHeaders(input: InputStream): String {
@@ -204,6 +254,11 @@ class HttpConnectProxyRelay(
     } finally {
       runCatching { output.flush() }
     }
+  }
+
+  companion object {
+    private val CONNECT_OK_REGEX = Regex("^HTTP/\\d\\.\\d\\s+(200|101)\\b", RegexOption.IGNORE_CASE)
+    private val SPLIT_TAG_REGEX = Regex("\\[(?:delay_split|instant_split|split)]", RegexOption.IGNORE_CASE)
   }
 
   override fun close() {

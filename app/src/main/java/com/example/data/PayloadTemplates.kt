@@ -278,6 +278,13 @@ object PayloadTemplates {
       summary = "Free Basics style UA; drop or edit the X-IORG-BSID header.",
       template = "[method] [host_port] [protocol][crlf]Host: [host][crlf]User-Agent: [FBAN/InternetOrgApp;FBAV/185.0.0.0.0;][crlf]X-IORG-BSID: 00000000-0000-0000-0000-000000000000[crlf]Connection: Keep-Alive[crlf][crlf]",
     ),
+    PayloadTemplateEntry(
+      id = "tpl_29b",
+      name = "Trojan Proxy (DarkTunnel style)",
+      category = "Facebook",
+      summary = "CONNECT proxy payload for Trojan TCP SSL/TLS -> Proxy -> Target.",
+      template = "CONNECT [host_port] HTTP/1.1[crlf]Host: [host_port][crlf]proxy-connection: keep-alive[crlf]User-Agent: FBAN/InternetOrgApp;FBAV/185.0.0.0.0;][crlf]x-iorg-bsid: @ayaz[crlf][crlf]",
+    ),
 
     // Opera
     PayloadTemplateEntry(

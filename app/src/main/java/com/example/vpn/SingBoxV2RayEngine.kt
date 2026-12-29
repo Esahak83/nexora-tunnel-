@@ -79,11 +79,13 @@ class SingBoxV2RayEngine(
       effectiveHost = "127.0.0.1"
       onLog("[V2Ray] DNSTT active on 127.0.0.1:$effectivePort", false)
     } else if (config.useProxy && cleanProxyHost.isNotBlank()) {
+      val effectiveSni = config.sni.trim().ifBlank { rawTargetHost }
       val relay = HttpConnectProxyRelay(
         proxyHost = cleanProxyHost,
         proxyPort = config.proxyPort.coerceIn(1, 65535),
         targetHost = rawTargetHost,
         targetPort = rawTargetPort,
+        sniHost = effectiveSni,
         headersJson = config.proxyHeadersJson,
         customPayload = config.customPayload,
         useCustomPayload = config.useCustomPayload,
@@ -97,6 +99,11 @@ class SingBoxV2RayEngine(
       effectiveHost = rawTargetHost
       effectivePort = rawTargetPort
     }
+
+    onLog(
+      "[V2Ray] Profile: ${config.subProtocol} ${rawTargetHost}:${rawTargetPort} • sec=${config.security} • sni=${config.sni.ifBlank { rawTargetHost }} • insecure=${config.allowInsecure} • alpn=${config.alpn.ifBlank { "auto" }}",
+      false,
+    )
 
     val freePort = allocateFreeLocalPort()
     val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true, includeSniffAndQuicBlock = true)
@@ -277,33 +284,34 @@ class SingBoxV2RayEngine(
       put(
         "dns",
         JSONObject().apply {
-          put(
-            "servers",
-            JSONArray()
-              .put(
+          val servers = JSONArray().put(
+            JSONObject().apply {
+              put("tag", "dns-remote")
+              put("address", "tcp://1.1.1.1")
+              put("detour", "proxy")
+            },
+          )
+          if (!config.useProxy) {
+            servers.put(
+              JSONObject().apply {
+                put("tag", "dns-direct")
+                put("address", "1.1.1.1")
+                put("detour", "direct")
+              },
+            )
+          }
+          put("servers", servers)
+          if (!config.useProxy) {
+            put(
+              "rules",
+              JSONArray().put(
                 JSONObject().apply {
-                  put("tag", "dns-remote")
-                  put("address", "tcp://1.1.1.1")
-                  put("detour", "proxy")
-                },
-              )
-              .put(
-                JSONObject().apply {
-                  put("tag", "dns-direct")
-                  put("address", "1.1.1.1")
-                  put("detour", "direct")
+                  put("outbound", "any")
+                  put("server", "dns-direct")
                 },
               ),
-          )
-          put(
-            "rules",
-            JSONArray().put(
-              JSONObject().apply {
-                put("outbound", "any")
-                put("server", "dns-direct")
-              },
-            ),
-          )
+            )
+          }
           put("final", "dns-remote")
           if (includeTunables) {
             put("strategy", "ipv4_only")

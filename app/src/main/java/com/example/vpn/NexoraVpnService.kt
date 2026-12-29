@@ -288,6 +288,21 @@ class NexoraVpnService : VpnService() {
       updateNotification("Connected • ${config.name} • 00:00:00")
 
       startTelemetryLoop(config, settings, socksPort)
+      if (config.protocolEngine == ProtocolEngine.V2RAY.name) {
+        serviceScope.launch(Dispatchers.IO) {
+          delay(1200L)
+          val probe = probeHttp204OverSocks5(
+            socksPort = socksPort,
+            rawTarget = "connectivitycheck.gstatic.com/generate_204",
+            useHttps = false,
+          )
+          if (probe != null) {
+            TunnelEngineState.appendLog("[Verify] Tunnel traffic OK (${probe.second}, ${probe.first}ms)", isHighlight = true)
+          } else {
+            TunnelEngineState.appendLog("[Verify] No data through tunnel — check proxy IP, password, SNI or Allow Insecure TLS", isError = true)
+          }
+        }
+      }
     }
   }
 
