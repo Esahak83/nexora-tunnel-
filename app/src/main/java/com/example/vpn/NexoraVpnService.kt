@@ -291,16 +291,26 @@ class NexoraVpnService : VpnService() {
       if (config.protocolEngine == ProtocolEngine.V2RAY.name) {
         serviceScope.launch(Dispatchers.IO) {
           delay(1200L)
-          val probe = probeHttp204OverSocks5(
+          var lastResult = probeHttp204OverSocks5Detailed(
             socksPort = socksPort,
             rawTarget = "connectivitycheck.gstatic.com/generate_204",
             useHttps = false,
           )
-          if (probe != null) {
-            TunnelEngineState.appendLog("[Verify] Tunnel traffic OK (${probe.second}, ${probe.first}ms)", isHighlight = true)
-          } else {
-            TunnelEngineState.appendLog("[Verify] No data through tunnel — check proxy IP, password, SNI or Allow Insecure TLS", isError = true)
+          if (lastResult.isFailure) {
+            delay(1500L)
+            lastResult = probeHttp204OverSocks5Detailed(
+              socksPort = socksPort,
+              rawTarget = "connectivitycheck.gstatic.com/generate_204",
+              useHttps = false,
+            )
           }
+          lastResult
+            .onSuccess { probe ->
+              TunnelEngineState.appendLog("[Verify] Tunnel traffic OK (${probe.second}, ${probe.first}ms)", isHighlight = true)
+            }
+            .onFailure { err ->
+              TunnelEngineState.appendLog("[Verify] Failed: ${err.message ?: err.javaClass.simpleName}", isError = true)
+            }
         }
       }
     }
@@ -494,8 +504,14 @@ class NexoraVpnService : VpnService() {
     socksPort: Int,
     rawTarget: String,
     useHttps: Boolean,
-  ): Pair<Int, String>? {
-    if (socksPort <= 0) return null
+  ): Pair<Int, String>? = probeHttp204OverSocks5Detailed(socksPort, rawTarget, useHttps).getOrNull()
+
+  private fun probeHttp204OverSocks5Detailed(
+    socksPort: Int,
+    rawTarget: String,
+    useHttps: Boolean,
+  ): Result<Pair<Int, String>> {
+    if (socksPort <= 0) return Result.failure(IllegalStateException("Invalid local SOCKS5 port"))
     val cleaned = rawTarget.trim()
       .takeIf { it.isNotBlank() && !it.equals("Default", ignoreCase = true) }
       ?: "connectivitycheck.gstatic.com/generate_204"
@@ -509,7 +525,7 @@ class NexoraVpnService : VpnService() {
 
     val sock = java.net.Socket()
     return try {
-      sock.soTimeout = 6000
+      sock.soTimeout = 7000
       sock.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 3000)
       val out = sock.getOutputStream()
       val inp = sock.getInputStream()
@@ -518,7 +534,11 @@ class NexoraVpnService : VpnService() {
       out.write(byteArrayOf(0x05, 0x01, 0x00))
       out.flush()
       val greet = ByteArray(2)
-      if (inp.read(greet) < 2 || greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) return null
+      val greetRead = inp.read(greet)
+      if (greetRead < 2) return Result.failure(java.io.IOException("SOCKS5 closed on greeting (read=$greetRead)"))
+      if (greet[0] != 0x05.toByte() || greet[1] != 0x00.toByte()) {
+        return Result.failure(java.io.IOException("SOCKS5 auth rejected (${greet[0]}, ${greet[1]})"))
+      }
 
       // SOCKS5 CONNECT targetHost:targetPort
       val hostBytes = targetHost.toByteArray(Charsets.US_ASCII)
@@ -533,12 +553,16 @@ class NexoraVpnService : VpnService() {
       out.flush()
 
       val rep = ByteArray(10)
-      if (inp.read(rep) < 4 || rep[1] != 0x00.toByte()) return null
+      val repRead = inp.read(rep)
+      if (repRead < 4) return Result.failure(java.io.IOException("SOCKS5 closed on CONNECT (read=$repRead)"))
+      if (rep[1] != 0x00.toByte()) {
+        return Result.failure(java.io.IOException("SOCKS5 CONNECT error code=0x${String.format("%02X", rep[1])}"))
+      }
 
       val streamSocket: java.net.Socket = if (isHttps) {
         val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
         (sslFactory.createSocket(sock, targetHost, targetPort, true) as javax.net.ssl.SSLSocket).apply {
-          soTimeout = 6000
+          soTimeout = 7000
           startHandshake()
         }
       } else {
@@ -552,12 +576,12 @@ class NexoraVpnService : VpnService() {
       val rtt = (System.currentTimeMillis() - t0).toInt().coerceAtLeast(1)
       if (statusLine.startsWith("HTTP/")) {
         val statusText = statusLine.substringAfter(" ").trim().ifBlank { "204 No Content" }
-        rtt to statusText
+        Result.success(rtt to statusText)
       } else {
-        null
+        Result.failure(java.io.IOException("Empty HTTP response from target"))
       }
-    } catch (_: Exception) {
-      null
+    } catch (e: Exception) {
+      Result.failure(e)
     } finally {
       runCatching { sock.close() }
     }

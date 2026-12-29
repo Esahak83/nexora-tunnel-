@@ -36,6 +36,7 @@ class HttpConnectProxyRelay(
 ) : Closeable {
 
   private val running = AtomicBoolean(false)
+  private val loggedFirstClient = AtomicBoolean(false)
   private val loggedFirstRequest = AtomicBoolean(false)
   private val loggedFirstSuccess = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
@@ -70,6 +71,9 @@ class HttpConnectProxyRelay(
   private fun handleClient(client: Socket) {
     var upstream: Socket? = null
     try {
+      if (loggedFirstClient.compareAndSet(false, true)) {
+        onLog("[ProxyRelay] Client connected -> dialing $proxyHost:$proxyPort...", false)
+      }
       client.tcpNoDelay = true
       val sock = Socket()
       vpnService?.protect(sock)

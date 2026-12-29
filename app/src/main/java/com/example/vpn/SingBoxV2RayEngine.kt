@@ -49,6 +49,9 @@ class SingBoxV2RayEngine(
   private var dnsttClient: DnsttSlowDnsClient? = null
   private var proxyRelay: HttpConnectProxyRelay? = null
   private var commandServer: CommandServer? = null
+  private var logTailThread: Thread? = null
+  private val engineRunning = AtomicBoolean(false)
+  private var isLoopbackOutbound: Boolean = false
 
   var socksPort: Int = 0
     private set
@@ -96,29 +99,38 @@ class SingBoxV2RayEngine(
       effectivePort = relay.start()
       effectiveHost = "127.0.0.1"
     } else {
+      if (config.useCustomPayload && config.customPayload.trimStart().startsWith("CONNECT", ignoreCase = true)) {
+        onLog("[V2Ray] Warning: Custom CONNECT payload is ignored while Use Proxy is OFF — turn ON Use Proxy with Proxy IP & Port", true)
+      }
       effectiveHost = rawTargetHost
       effectivePort = rawTargetPort
     }
+    isLoopbackOutbound = (effectiveHost == "127.0.0.1" || effectiveHost.equals("localhost", ignoreCase = true))
 
     onLog(
-      "[V2Ray] Profile: ${config.subProtocol} ${rawTargetHost}:${rawTargetPort} • sec=${config.security} • sni=${config.sni.ifBlank { rawTargetHost }} • insecure=${config.allowInsecure} • alpn=${config.alpn.ifBlank { "auto" }}",
+      "[V2Ray] Profile: ${config.subProtocol} ${rawTargetHost}:${rawTargetPort} • sec=${config.security} • sni=${config.sni.ifBlank { rawTargetHost }} • insecure=${config.allowInsecure} • alpn=${config.alpn.ifBlank { "auto" }} • fp=${config.tlsFingerprint.ifBlank { "none" }}",
       false,
     )
 
+    val logFile = File(context.cacheDir, "singbox_live.log").apply {
+      runCatching { delete() }
+      runCatching { createNewFile() }
+    }
+
     val freePort = allocateFreeLocalPort()
-    val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true, includeSniffAndQuicBlock = true)
+    val tunedJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = true, includeSniffAndQuicBlock = true, logFilePath = logFile.absolutePath)
     val configJson = try {
       Libbox.checkConfig(tunedJson)
       tunedJson
     } catch (e1: Exception) {
       onLog("[sing-box] Tuned config fallback: ${e1.message}", false)
-      val baseSniffJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = true)
+      val baseSniffJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = true, logFilePath = logFile.absolutePath)
       try {
         Libbox.checkConfig(baseSniffJson)
         baseSniffJson
       } catch (e2: Exception) {
         onLog("[sing-box] Base sniff config fallback: ${e2.message}", false)
-        val minimalJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = false)
+        val minimalJson = buildSingBoxJson(effectiveHost, effectivePort, freePort, includeTunables = false, includeSniffAndQuicBlock = false, logFilePath = null)
         try {
           Libbox.checkConfig(minimalJson)
           minimalJson
@@ -153,6 +165,8 @@ class SingBoxV2RayEngine(
     val platform = NexoraPlatformInterface()
 
     try {
+      engineRunning.set(true)
+      startLogTailer(logFile)
       val server = Libbox.newCommandServer(handler, platform)
       server.start()
       server.startOrReloadService(configJson, OverrideOptions())
@@ -166,12 +180,52 @@ class SingBoxV2RayEngine(
     }
   }
 
+  private fun startLogTailer(logFile: File) {
+    val thread = Thread {
+      var offset = 0L
+      var emittedLines = 0
+      while (engineRunning.get() && !Thread.currentThread().isInterrupted && emittedLines < 80) {
+        try {
+          if (logFile.exists() && logFile.length() > offset) {
+            java.io.RandomAccessFile(logFile, "r").use { raf ->
+              raf.seek(offset)
+              var line = raf.readLine()
+              while (line != null && emittedLines < 80) {
+                val clean = line.trim()
+                if (clean.isNotEmpty()) {
+                  val isErr = clean.contains("ERROR", true) || clean.contains("FATAL", true) || clean.contains("error", true)
+                  if (isErr || clean.contains("WARN", true) || clean.contains("trojan", true) || clean.contains("inbound/socks", true) || clean.contains("outbound/", true)) {
+                    onLog("[sing-box] $clean", isErr)
+                    emittedLines++
+                  }
+                }
+                line = raf.readLine()
+              }
+              offset = raf.filePointer
+            }
+          }
+          Thread.sleep(250L)
+        } catch (_: InterruptedException) {
+          break
+        } catch (_: Exception) {
+          break
+        }
+      }
+    }.apply {
+      isDaemon = true
+      name = "NexoraSingBoxLogTail"
+    }
+    logTailThread = thread
+    thread.start()
+  }
+
   private fun buildSingBoxJson(
     targetHost: String,
     targetPort: Int,
     localSocksPort: Int,
     includeTunables: Boolean,
     includeSniffAndQuicBlock: Boolean,
+    logFilePath: String? = null,
   ): String {
     val isTrojan = config.subProtocol.equals("TROJAN", ignoreCase = true)
     val isVmess = config.subProtocol.equals("VMESS", ignoreCase = true)
@@ -277,8 +331,11 @@ class SingBoxV2RayEngine(
       put(
         "log",
         JSONObject().apply {
-          put("level", "info")
+          put("level", "debug")
           put("timestamp", false)
+          if (!logFilePath.isNullOrBlank()) {
+            put("output", logFilePath)
+          }
         },
       )
       put(
@@ -426,7 +483,7 @@ class SingBoxV2RayEngine(
       put(
         "route",
         JSONObject().apply {
-          put("auto_detect_interface", true)
+          put("auto_detect_interface", !isLoopbackOutbound)
           put("rules", routeRulesArray)
           put("final", "proxy")
         },
@@ -444,6 +501,9 @@ class SingBoxV2RayEngine(
   }
 
   override fun close() {
+    engineRunning.set(false)
+    runCatching { logTailThread?.interrupt() }
+    logTailThread = null
     runCatching { commandServer?.closeService() }
     runCatching { commandServer?.close() }
     commandServer = null
@@ -455,7 +515,7 @@ class SingBoxV2RayEngine(
 
   private inner class NexoraPlatformInterface : PlatformInterface {
     override fun autoDetectInterfaceControl(fd: Int) {
-      if (fd > 0) {
+      if (!isLoopbackOutbound && fd > 0) {
         vpnService?.protect(fd)
       }
     }
@@ -490,10 +550,14 @@ class SingBoxV2RayEngine(
     override fun sendNotification(notification: Notification) {}
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+      if (isLoopbackOutbound) return
       val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
       val activeIf = cm?.activeNetwork?.let { cm.getLinkProperties(it)?.interfaceName }.orEmpty()
       if (activeIf.isNotEmpty()) {
-        runCatching { listener.updateDefaultInterface(activeIf, 0, false, false) }
+        val ifIndex = runCatching { java.net.NetworkInterface.getByName(activeIf)?.index ?: 0 }.getOrDefault(0)
+        if (ifIndex > 0) {
+          runCatching { listener.updateDefaultInterface(activeIf, ifIndex, false, false) }
+        }
       }
     }
 
@@ -507,7 +571,7 @@ class SingBoxV2RayEngine(
 
     override fun underNetworkExtension(): Boolean = false
 
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = !isLoopbackOutbound
 
     override fun useProcFS(): Boolean = false
   }

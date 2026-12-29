@@ -1105,6 +1105,15 @@ fun AddConfigScreen(
                   )
                 }
 
+                if (useCustomPayload && !useProxy && customPayload.trimStart().startsWith("CONNECT", ignoreCase = true)) {
+                  Text(
+                    text = "Tip: CONNECT payloads need Use Proxy turned ON (put the proxy IP & port below, and only the server domain in Address above).",
+                    color = colors.amber,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                  )
+                }
+
                 ToggleFeatureRow(
                   icon = Icons.Filled.Hub,
                   title = "Use Proxy",

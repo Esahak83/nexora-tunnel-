@@ -205,15 +205,22 @@ data class TunnelConfig(
       }
     }
     if (!tunnelOverDns && useProxy) {
-      if (proxyHost.trim().isBlank()) return "Proxy IP / Host is required"
+      val cleanProxy = proxyHost.trim()
+      if (cleanProxy.isBlank()) return "Proxy IP / Host is required"
+      if (cleanProxy.count { it == ':' } == 1 && cleanProxy.substringAfter(':').all(Char::isDigit)) {
+        return "Remove ':${cleanProxy.substringAfter(':')}' from Proxy Host — put the port in Proxy Port"
+      }
       if (proxyPort !in 1..65535) return "Proxy Port must be 1–65535"
     }
     return when (protocolEngine) {
       ProtocolEngine.V2RAY.name -> {
         val isTrojan = subProtocol.equals("TROJAN", ignoreCase = true)
+        val cleanHost = host.trim()
         when {
-          !tunnelOverDns && host.trim().isBlank() ->
+          !tunnelOverDns && cleanHost.isBlank() ->
             if (isTrojan) "Trojan Server Address is required" else "V2Ray Server Address is required"
+          !tunnelOverDns && cleanHost.count { it == ':' } == 1 && cleanHost.substringAfter(':').all(Char::isDigit) ->
+            "Remove ':${cleanHost.substringAfter(':')}' from Address — enter server domain (e.g. www.setabganj.info) here and put proxy IP:Port under Use Proxy"
           !tunnelOverDns && port !in 1..65535 ->
             if (isTrojan) "Trojan Port must be 1–65535" else "V2Ray Port must be 1–65535"
           isTrojan && sshPassword.trim().isBlank() && uuid.trim().isBlank() ->
