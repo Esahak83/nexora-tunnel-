@@ -391,6 +391,7 @@ class NexoraVpnService : VpnService() {
       var prevUidRx = TrafficStats.getUidRxBytes(uid).coerceAtLeast(0L)
       var prevUidTx = TrafficStats.getUidTxBytes(uid).coerceAtLeast(0L)
       var tick = 0L
+      var lastActivePingTick = 0L
 
       while (isActive) {
         delay(1000L)
@@ -440,7 +441,16 @@ class NexoraVpnService : VpnService() {
           }
         }
 
-        if (settings.pingProbeEnabled && tick % probeIntervalSec == 0L && pingInFlight.compareAndSet(false, true)) {
+        val effectiveProbeInterval = if (config.useProxy && deltaRx > 16 * 1024L) {
+          probeIntervalSec.coerceAtLeast(30L)
+        } else {
+          probeIntervalSec
+        }
+        val shouldProbeNow = settings.pingProbeEnabled &&
+          (tick - lastActivePingTick >= effectiveProbeInterval) &&
+          pingInFlight.compareAndSet(false, true)
+        if (shouldProbeNow) {
+          lastActivePingTick = tick
           serviceScope.launch {
             try {
               val httpProbe = probeHttp204OverSocks5(

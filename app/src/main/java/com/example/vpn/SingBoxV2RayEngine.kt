@@ -184,6 +184,7 @@ class SingBoxV2RayEngine(
     val thread = Thread {
       var offset = 0L
       var emittedLines = 0
+      var eofNoticeCount = 0
       while (engineRunning.get() && !Thread.currentThread().isInterrupted && emittedLines < 80) {
         try {
           if (logFile.exists() && logFile.length() > offset) {
@@ -196,11 +197,20 @@ class SingBoxV2RayEngine(
                   val isBenignNoise = clean.contains("NOERROR", ignoreCase = true) ||
                     clean.contains("outbound/block[block]: operation not permitted", ignoreCase = true)
                   if (!isBenignNoise) {
-                    val isErr = clean.contains("FATAL", ignoreCase = true) ||
-                      Regex("\\bERROR\\b").containsMatchIn(clean)
-                    if (isErr || clean.contains("WARN", ignoreCase = true)) {
-                      onLog("[sing-box] $clean", isErr)
-                      emittedLines++
+                    val isProxyEof = clean.contains("connection download closed: unexpected EOF", ignoreCase = true)
+                    if (isProxyEof) {
+                      eofNoticeCount++
+                      if (eofNoticeCount <= 2) {
+                        onLog("[Proxy] Upstream closed a stream (~4-5s proxy cap); auto-resuming next video chunk", false)
+                        emittedLines++
+                      }
+                    } else {
+                      val isErr = clean.contains("FATAL", ignoreCase = true) ||
+                        Regex("\\bERROR\\b").containsMatchIn(clean)
+                      if (isErr || clean.contains("WARN", ignoreCase = true)) {
+                        onLog("[sing-box] $clean", isErr)
+                        emittedLines++
+                      }
                     }
                   }
                 }
@@ -290,6 +300,11 @@ class SingBoxV2RayEngine(
             }
           },
         )
+      }
+
+      if (includeTunables && config.useProxy) {
+        put("tcp_keep_alive", "10s")
+        put("tcp_keep_alive_interval", "5s")
       }
 
       if (includeTunables && settings.connectionMux && !isTrojan && !config.useProxy) {

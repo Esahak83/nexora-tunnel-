@@ -76,6 +76,7 @@ class HttpConnectProxyRelay(
       }
       client.tcpNoDelay = true
       runCatching {
+        client.keepAlive = true
         client.receiveBufferSize = SOCKET_BUF_BYTES
         client.sendBufferSize = SOCKET_BUF_BYTES
       }
@@ -83,6 +84,7 @@ class HttpConnectProxyRelay(
       vpnService?.protect(sock)
       sock.tcpNoDelay = true
       runCatching {
+        sock.keepAlive = true
         sock.receiveBufferSize = SOCKET_BUF_BYTES
         sock.sendBufferSize = SOCKET_BUF_BYTES
       }
@@ -133,13 +135,14 @@ class HttpConnectProxyRelay(
 
       val upstreamDone = pool.submit {
         pump(clientIn, upOut)
-        runCatching { sock.shutdownOutput() }
+        // Do not call sock.shutdownOutput() here: many HTTP CONNECT proxies tear down
+        // the entire tunnel immediately on client FIN even while video data is still downloading.
       }
       pump(upIn, clientOut)
       runCatching { client.shutdownOutput() }
 
       // Avoid hanging indefinitely on half-closed sockets once server stream ends.
-      runCatching { upstreamDone.get(5, TimeUnit.SECONDS) }
+      runCatching { upstreamDone.get(2, TimeUnit.SECONDS) }
       if (!upstreamDone.isDone) {
         upstreamDone.cancel(true)
       }
@@ -204,6 +207,9 @@ class HttpConnectProxyRelay(
     if (headers.keys.none { it.equals("Proxy-Connection", ignoreCase = true) }) {
       headers["Proxy-Connection"] = "keep-alive"
     }
+    if (headers.keys.none { it.equals("Connection", ignoreCase = true) }) {
+      headers["Connection"] = "keep-alive"
+    }
 
     val sb = StringBuilder()
     sb.append("CONNECT ").append(targetHost).append(':').append(targetPort).append(" HTTP/1.1\r\n")
@@ -260,9 +266,7 @@ class HttpConnectProxyRelay(
         val n = input.read(buf)
         if (n <= 0) break
         output.write(buf, 0, n)
-        if (runCatching { input.available() }.getOrDefault(0) == 0) {
-          output.flush()
-        }
+        output.flush()
       }
     } catch (_: Exception) {
     } finally {
@@ -271,8 +275,8 @@ class HttpConnectProxyRelay(
   }
 
   companion object {
-    private const val SOCKET_BUF_BYTES = 256 * 1024
-    private const val PUMP_BUF_BYTES = 64 * 1024
+    private const val SOCKET_BUF_BYTES = 128 * 1024
+    private const val PUMP_BUF_BYTES = 32 * 1024
     private val CONNECT_OK_REGEX = Regex("^HTTP/\\d\\.\\d\\s+(200|101)\\b", RegexOption.IGNORE_CASE)
     private val SPLIT_TAG_REGEX = Regex("\\[(?:delay_split|instant_split|split)]", RegexOption.IGNORE_CASE)
   }
