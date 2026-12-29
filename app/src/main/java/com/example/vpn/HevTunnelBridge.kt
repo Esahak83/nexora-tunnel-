@@ -33,7 +33,7 @@ class HevTunnelBridge(
       appendLine("misc:")
       appendLine("  task-stack-size: 81920")
       appendLine("  connect-timeout: 30000")
-      appendLine("  read-write-timeout: 60000")
+      appendLine("  read-write-timeout: 180000")
       appendLine("  log-level: warn")
     }
     val file = File(context.cacheDir, "nexora_hevtunnel.yml")

@@ -75,15 +75,23 @@ class HttpConnectProxyRelay(
         onLog("[ProxyRelay] Client connected -> dialing $proxyHost:$proxyPort...", false)
       }
       client.tcpNoDelay = true
+      runCatching {
+        client.receiveBufferSize = SOCKET_BUF_BYTES
+        client.sendBufferSize = SOCKET_BUF_BYTES
+      }
       val sock = Socket()
       vpnService?.protect(sock)
       sock.tcpNoDelay = true
+      runCatching {
+        sock.receiveBufferSize = SOCKET_BUF_BYTES
+        sock.sendBufferSize = SOCKET_BUF_BYTES
+      }
       sock.soTimeout = 15_000
       sock.connect(InetSocketAddress(proxyHost.trim(), proxyPort.coerceIn(1, 65535)), 12_000)
       upstream = sock
 
       val upOut = sock.getOutputStream()
-      val upIn = BufferedInputStream(sock.getInputStream(), 16 * 1024)
+      val upIn = BufferedInputStream(sock.getInputStream(), PUMP_BUF_BYTES)
 
       val payloadSegments = buildConnectRequestSegments()
       if (loggedFirstRequest.compareAndSet(false, true)) {
@@ -131,7 +139,7 @@ class HttpConnectProxyRelay(
       runCatching { client.shutdownOutput() }
 
       // Avoid hanging indefinitely on half-closed sockets once server stream ends.
-      runCatching { upstreamDone.get(3, TimeUnit.SECONDS) }
+      runCatching { upstreamDone.get(5, TimeUnit.SECONDS) }
       if (!upstreamDone.isDone) {
         upstreamDone.cancel(true)
       }
@@ -246,13 +254,15 @@ class HttpConnectProxyRelay(
   }
 
   private fun pump(input: InputStream, output: OutputStream) {
-    val buf = ByteArray(16 * 1024)
+    val buf = ByteArray(PUMP_BUF_BYTES)
     try {
       while (running.get() && !Thread.currentThread().isInterrupted) {
         val n = input.read(buf)
         if (n <= 0) break
         output.write(buf, 0, n)
-        output.flush()
+        if (runCatching { input.available() }.getOrDefault(0) == 0) {
+          output.flush()
+        }
       }
     } catch (_: Exception) {
     } finally {
@@ -261,6 +271,8 @@ class HttpConnectProxyRelay(
   }
 
   companion object {
+    private const val SOCKET_BUF_BYTES = 256 * 1024
+    private const val PUMP_BUF_BYTES = 64 * 1024
     private val CONNECT_OK_REGEX = Regex("^HTTP/\\d\\.\\d\\s+(200|101)\\b", RegexOption.IGNORE_CASE)
     private val SPLIT_TAG_REGEX = Regex("\\[(?:delay_split|instant_split|split)]", RegexOption.IGNORE_CASE)
   }

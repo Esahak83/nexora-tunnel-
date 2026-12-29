@@ -193,10 +193,15 @@ class SingBoxV2RayEngine(
               while (line != null && emittedLines < 80) {
                 val clean = line.trim()
                 if (clean.isNotEmpty()) {
-                  val isErr = clean.contains("ERROR", true) || clean.contains("FATAL", true) || clean.contains("error", true)
-                  if (isErr || clean.contains("WARN", true) || clean.contains("trojan", true) || clean.contains("inbound/socks", true) || clean.contains("outbound/", true)) {
-                    onLog("[sing-box] $clean", isErr)
-                    emittedLines++
+                  val isBenignNoise = clean.contains("NOERROR", ignoreCase = true) ||
+                    clean.contains("outbound/block[block]: operation not permitted", ignoreCase = true)
+                  if (!isBenignNoise) {
+                    val isErr = clean.contains("FATAL", ignoreCase = true) ||
+                      Regex("\\bERROR\\b").containsMatchIn(clean)
+                    if (isErr || clean.contains("WARN", ignoreCase = true)) {
+                      onLog("[sing-box] $clean", isErr)
+                      emittedLines++
+                    }
                   }
                 }
                 line = raf.readLine()
@@ -331,7 +336,7 @@ class SingBoxV2RayEngine(
       put(
         "log",
         JSONObject().apply {
-          put("level", "debug")
+          put("level", "warn")
           put("timestamp", false)
           if (!logFilePath.isNullOrBlank()) {
             put("output", logFilePath)
@@ -372,6 +377,8 @@ class SingBoxV2RayEngine(
           put("final", "dns-remote")
           if (includeTunables) {
             put("strategy", "ipv4_only")
+            put("independent_cache", true)
+            put("reverse_mapping", true)
           }
         },
       )
@@ -433,7 +440,12 @@ class SingBoxV2RayEngine(
             JSONObject().apply {
               put("network", "udp")
               put("port", JSONArray().put(443))
-              put("outbound", "block")
+              if (includeTunables) {
+                put("action", "reject")
+                put("method", "drop")
+              } else {
+                put("outbound", "block")
+              }
             },
           )
         }
